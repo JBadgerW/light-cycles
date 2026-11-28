@@ -2,6 +2,10 @@
 
 A 4-player light-cycle arena game for the terminal, in the style of Tron, played over a LAN. Pure Python 3 standard library (curses + asyncio). It runs on Linux and macOS and needs nothing installed.
 
+![Four bots mid-round, with the packet inspector open beside the arena](docs/screenshot.png)
+
+*Four hard bots mid-round, watched by a spectator with the Packets view open: the live JSON "tick" messages the server sends 20 times a second.*
+
 ## Getting the game
 
 With git:
