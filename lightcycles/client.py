@@ -1,13 +1,20 @@
-"""Curses client: connects to a server, draws the lobby and arena, sends input."""
+"""Curses client: connects to a server, draws the lobby and arena, sends input.
 
+The info panel (Tab to switch views, i for full screen) shows what is going
+on underneath the game: addresses, ping, traffic, the raw messages, and
+per-rider stats.
+"""
+
+import collections
 import curses
 import locale
+import platform
 import queue
 import socket
 import threading
 import time
 
-from . import protocol
+from . import glyphs, protocol
 from .game import BOOST_MAX, DIRS, OPPOSITE
 
 COLOR_NAMES = {1: "cyan", 2: "yellow", 3: "magenta", 4: "green"}
@@ -16,15 +23,8 @@ CURSES_COLORS = {1: curses.COLOR_CYAN, 2: curses.COLOR_YELLOW,
 WALL_PAIR = 5
 TITLE_PAIR = 6
 PICKUP_PAIR = 7
-PICKUP = "◆"
-
-# sides a trail cell connects to -> box-drawing glyph
-GLYPHS = {
-    frozenset("LR"): "─", frozenset("UD"): "│",
-    frozenset("DR"): "┌", frozenset("DL"): "┐",
-    frozenset("UR"): "└", frozenset("UL"): "┘",
-}
-HEAD = "█"
+PANEL_W = 40
+LOBBY_MIN_W = 80
 
 KEYMAP = {
     curses.KEY_UP: "U", curses.KEY_DOWN: "D", curses.KEY_LEFT: "L", curses.KEY_RIGHT: "R",
@@ -32,11 +32,9 @@ KEYMAP = {
     ord("W"): "U", ord("S"): "D", ord("A"): "L", ord("D"): "R",
 }
 
-TITLE = [
-    "╦  ╦╔═╗╦ ╦╔╦╗  ╔═╗╦ ╦╔═╗╦  ╔═╗╔═╗",
-    "║  ║║ ╦╠═╣ ║   ║  ╚╦╝║  ║  ║╣ ╚═╗",
-    "╩═╝╩╚═╝╩ ╩ ╩   ╚═╝ ╩ ╚═╝╩═╝╚═╝╚═╝",
-]
+VIEWS = ("network", "traffic", "packets", "stats")
+PACKET_FILTERS = ("all", "no ticks", "sent only")
+NOISY = {"tick", "ping", "pong", "net"}
 
 
 def direction_between(a, b):
@@ -47,50 +45,129 @@ def direction_between(a, b):
     return None
 
 
-def trail_glyph(came_in, going_out):
+def trail_glyph(came_in, going_out, G):
     """came_in: direction travelled to reach the cell; going_out: direction leaving."""
     if came_in is None:
         came_in = going_out
     if going_out is None:
         going_out = came_in
     if came_in is None:
-        return HEAD
-    return GLYPHS.get(frozenset((OPPOSITE[came_in], going_out)), "+")
+        return G["head"]
+    sides = "".join(sorted((OPPOSITE[came_in], going_out)))
+    key = {"LR": "LR", "DU": "UD", "DR": "DR", "DL": "DL", "RU": "UR", "LU": "UL"}.get(sides)
+    return G["trail"].get(key, "+")
+
+
+def fmt_bytes(n):
+    if n is None:
+        return "-"
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(n) < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def fmt_ms(v):
+    return "-" if v is None else (f"{v:.1f} ms" if v < 100 else f"{v:.0f} ms")
+
+
+def fmt_dur(s):
+    s = int(s)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m{s % 60:02d}s"
+    return f"{s // 3600}h{(s % 3600) // 60:02d}m"
 
 
 class Net:
-    """Socket wrapper: background reader thread, thread-safe send."""
+    """Socket wrapper: background reader thread, thread-safe send, and the
+    counters / packet log / ping measurements shown in the info panel."""
 
     def __init__(self, host, port):
         self.sock = socket.create_connection((host, port), timeout=5)
         self.sock.settimeout(None)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.local = self.sock.getsockname()[:2]
+        self.remote = self.sock.getpeername()[:2]
         self.inbox = queue.Queue()
         self.lock = threading.Lock()
         self.closed = False
+        self.rx_bytes = self.rx_msgs = self.tx_bytes = self.tx_msgs = 0
+        self.log = collections.deque(maxlen=500)   # (time, "send"/"recv", type, text)
+        self._ping_sent = {}
+        self._ping_id = 0
+        self.rtt = None
+        self.jitter = None
         threading.Thread(target=self._reader, daemon=True).start()
 
     def _reader(self):
-        buf = protocol.LineBuffer()
+        buf = b""
         try:
             while True:
                 data = self.sock.recv(65536)
                 if not data:
                     break
-                for msg in buf.feed(data):
+                buf += data
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    self.rx_bytes += len(line) + 1
+                    self.rx_msgs += 1
+                    msg = protocol.decode(line)
+                    if msg is None:
+                        continue
+                    if msg["t"] == "pong":
+                        self._on_pong(msg)
+                    self.log.append((time.time(), "recv", msg["t"],
+                                     line.decode("utf-8", "replace")))
                     self.inbox.put(msg)
         except (OSError, ValueError):
             pass
         self.inbox.put({"t": "_closed"})
 
+    def _on_pong(self, msg):
+        sent = self._ping_sent.pop(msg.get("id"), None)
+        if sent is None:
+            return
+        rtt = (time.perf_counter() - sent) * 1000
+        if self.rtt is not None:
+            dev = abs(rtt - self.rtt)
+            self.jitter = dev if self.jitter is None else 0.8 * self.jitter + 0.2 * dev
+        self.rtt = rtt
+
+    def ping(self):
+        self._ping_id += 1
+        self._ping_sent[self._ping_id] = time.perf_counter()
+        if len(self._ping_sent) > 10:   # forget pings that were never answered
+            self._ping_sent.pop(min(self._ping_sent))
+        msg = {"t": "ping", "id": self._ping_id}
+        if self.rtt is not None:
+            msg["rtt"] = round(self.rtt, 2)   # tell the server what we measured
+        self.send(msg)
+
     def send(self, msg):
         if self.closed:
             return
+        data = protocol.encode(msg)
         try:
             with self.lock:
-                self.sock.sendall(protocol.encode(msg))
+                self.sock.sendall(data)
+            self.tx_bytes += len(data)
+            self.tx_msgs += 1
+            self.log.append((time.time(), "send", msg["t"],
+                             data.decode("utf-8").rstrip("\n")))
         except OSError:
             self.closed = True
+
+    def log_snapshot(self):
+        """Copy the packet log; the reader thread may append meanwhile."""
+        for _ in range(5):
+            try:
+                return list(self.log)
+            except RuntimeError:
+                continue
+        return []
 
     def close(self):
         self.closed = True
@@ -113,13 +190,15 @@ class CycleView:
 
 
 class Client:
-    def __init__(self, net, name, spectate=False, token=None):
+    def __init__(self, net, name, spectate=False, token=None, glyph_set="auto"):
         self.net = net
         self.name = name
         self.spectate = spectate
         self.token = token
+        self.glyph_name, self.G = glyphs.get(glyph_set)
         self.me = None
         self.slot = None
+        self.seen_as = None
         self.lobby = None
         self.mode = "connecting"     # connecting | lobby | game
         self.w = self.h = 0
@@ -129,25 +208,40 @@ class Client:
         self.target = 5
         self.countdown = None
         self.pickup = None           # (x, y) of the boost pickup, if any
-        self.flash = None            # (text, until) small HUD notice
+        self.flash = None            # (text, until) small header notice
         self.banner = None           # (text, until_time, color_id)
         self.quit_reason = None
         self.dirty = True
+        # info panel
+        self.netinfo = None
+        self.stats = {}
+        self.view = 0
+        self.info_full = False
+        self.packet_filter = 0
+        self.frozen_log = None
+        self.rates = (0.0, 0.0, 0.0, 0.0)   # rx B/s, rx msg/s, tx B/s, tx msg/s
+        self._rate_mark = None
 
     # --- network messages ---------------------------------------------
-    def start(self):
-        hello = {"t": "hello", "name": self.name, "spectate": self.spectate}
+    def start(self, term):
+        hello = {"t": "hello", "name": self.name, "spectate": self.spectate,
+                 "hostname": socket.gethostname(),
+                 "system": f"{platform.system()} {platform.release()}",
+                 "term": list(term)}
         if self.token:
             hello["token"] = self.token
         self.net.send(hello)
 
     def handle(self, msg):
         t = msg["t"]
+        if t in ("pong",):
+            return
         self.dirty = True
         if t == "welcome":
             self.me = msg["you"]
             self.slot = msg.get("slot")
             self.w, self.h = msg["w"], msg["h"]
+            self.seen_as = msg.get("seen_as")
             self.mode = "lobby"
         elif t == "role":
             self.slot = msg.get("slot")
@@ -162,6 +256,7 @@ class Client:
             self.mode = "game"
             self.banner = None
             self.countdown = None
+            self.stats = {}
         elif t == "countdown":
             self.countdown = msg["n"]
             if msg["n"] == 0:
@@ -169,10 +264,15 @@ class Client:
                 self.countdown = None
         elif t == "tick":
             self.apply_tick(msg)
+        elif t == "net":
+            self.netinfo = msg
+            if "stats" in msg:
+                self.stats = msg["stats"]
         elif t == "round_end":
             self.scores = {int(k): v for k, v in msg["scores"].items()}
+            self.stats = msg.get("stats", self.stats)
             w = msg.get("winner")
-            text = f"{msg['name']} wins the round!" if w else "Draw — everybody crashed!"
+            text = f"{msg['name']} wins the round!" if w else "Draw - everybody crashed!"
             self.banner = (text, time.monotonic() + 3.0, w)
         elif t == "match_end":
             self.scores = {int(k): v for k, v in msg["scores"].items()}
@@ -197,7 +297,7 @@ class Client:
                 out = direction_between(p, trail[i + 1]) if i + 1 < len(trail) else None
                 if i == 0 and out is None:
                     out = cv.start_dir
-                self.cells[p] = (cv.id, trail_glyph(came, out))
+                self.cells[p] = (cv.id, trail_glyph(came, out, self.G))
 
     def apply_tick(self, msg):
         for cid, x, y in msg["moves"]:
@@ -207,12 +307,16 @@ class Client:
             prev = cv.trail[-1]
             d = direction_between(prev, (x, y))
             came = direction_between(cv.trail[-2], prev) if len(cv.trail) > 1 else None
-            self.cells[prev] = (cid, trail_glyph(came, d))
+            self.cells[prev] = (cid, trail_glyph(came, d, self.G))
             cv.trail.append((x, y))
-            self.cells[(x, y)] = (cid, HEAD)
+            self.cells[(x, y)] = (cid, self.G["head"])
         for cid in msg["deaths"]:
             if cid in self.cycles:
                 self.cycles[cid].alive = False
+        for k, cause in msg.get("causes", {}).items():
+            cv = self.cycles.get(int(k))
+            who = "You" if int(k) == self.slot else (cv.name if cv else "?")
+            self.flash = (f"{who} {self.describe_cause(cause)}", time.monotonic() + 2.0)
         cleared = set(msg.get("cleared", []))
         if cleared:
             self.cells = {p: v for p, v in self.cells.items() if v[0] not in cleared}
@@ -224,11 +328,38 @@ class Client:
         for cid in msg.get("picked", []):
             cv = self.cycles.get(cid)
             who = "You" if cid == self.slot else (cv.name if cv else "?")
-            self.flash = (f"⚡ {who} grabbed the boost!", time.monotonic() + 1.5)
+            self.flash = (f"{who} grabbed the boost!", time.monotonic() + 1.5)
         for k, (b, on) in msg.get("boost", {}).items():
             cv = self.cycles.get(int(k))
             if cv:
                 cv.boost, cv.boosting = b, on
+
+    def describe_cause(self, cause):
+        if cause == "wall":
+            return "hit the wall"
+        if cause == "head-on":
+            return "crashed head-on"
+        if cause == "own":
+            return "hit their own trail"
+        if cause == "left":
+            return "disconnected"
+        if cause and cause.startswith("trail:"):
+            oid = int(cause.split(":")[1])
+            cv = self.cycles.get(oid)
+            other = "your" if oid == self.slot else (f"{cv.name}'s" if cv else "a")
+            return f"hit {other} trail"
+        return "crashed"
+
+    def tick_rates(self):
+        """Recompute this client's traffic rates (call about once a second)."""
+        now = time.monotonic()
+        counts = (self.net.rx_bytes, self.net.rx_msgs, self.net.tx_bytes, self.net.tx_msgs)
+        if self._rate_mark is not None:
+            t0, c0 = self._rate_mark
+            dt = max(1e-6, now - t0)
+            self.rates = tuple((a - b) / dt for a, b in zip(counts, c0))
+        self._rate_mark = (now, counts)
+        self.dirty = True
 
     # --- input --------------------------------------------------------
     def is_host(self):
@@ -238,6 +369,22 @@ class Client:
         if key in (ord("q"), ord("Q")):
             self.quit_reason = "You left the game."
             return
+        if key == 9:   # Tab
+            self.view = (self.view + 1) % len(VIEWS)
+            return
+        if key == curses.KEY_BTAB:
+            self.view = (self.view - 1) % len(VIEWS)
+            return
+        if key in (ord("i"), ord("I")):
+            self.info_full = not self.info_full
+            return
+        if VIEWS[self.view] == "packets":
+            if key in (ord("f"), ord("F")):
+                self.packet_filter = (self.packet_filter + 1) % len(PACKET_FILTERS)
+                return
+            if key in (ord("z"), ord("Z")):
+                self.frozen_log = None if self.frozen_log is not None else self.net.log_snapshot()
+                return
         if self.mode == "game":
             if self.slot is None:
                 return
@@ -263,7 +410,7 @@ class Client:
                 self.net.send({"t": "start"})
 
 
-# --- drawing --------------------------------------------------------------
+# --- drawing primitives -----------------------------------------------------
 
 def safe_addstr(win, y, x, text, attr=0):
     h, w = win.getmaxyx()
@@ -282,136 +429,315 @@ def safe_addstr(win, y, x, text, attr=0):
             pass
 
 
-def center(win, y, text, attr=0):
-    _, w = win.getmaxyx()
-    safe_addstr(win, y, max(0, (w - len(text)) // 2), text, attr)
+def center(win, y, text, attr=0, x0=0, width=None):
+    if width is None:
+        width = win.getmaxyx()[1] - x0
+    safe_addstr(win, y, x0 + max(0, (width - len(text)) // 2), text, attr)
 
+
+def draw_box(win, y, x, h, w, G, attr=0, title=None):
+    tl, hz, tr, vt, bl, br = G["wall"]
+    safe_addstr(win, y, x, tl + hz * (w - 2) + tr, attr)
+    for r in range(1, h - 1):
+        safe_addstr(win, y + r, x, vt, attr)
+        safe_addstr(win, y + r, x + w - 1, vt, attr)
+    safe_addstr(win, y + h - 1, x, bl + hz * (w - 2) + br, attr)
+    if title:
+        safe_addstr(win, y, x + 2, title[: w - 4], attr | curses.A_BOLD)
+
+
+# --- info panel ---------------------------------------------------------------
+
+def slot_attr(slot):
+    return curses.color_pair(slot) if slot else 0
+
+
+def net_lines(cl, width):
+    B = curses.A_BOLD
+    out = []
+    ni = cl.netinfo
+    if ni:
+        s = ni["server"]
+        out.append(("SERVER", B))
+        out.append((f" {s['ip']}:{s['port']}  {s['hostname']}", 0))
+        out.append((f" up {fmt_dur(s['up_s'])}  tick {s['tick_hz']}/{s['target_hz']} Hz", 0))
+    out.append(("THIS CLIENT", B))
+    lip, lport = cl.net.local
+    loop = "  (loopback)" if str(lip).startswith("127.") else ""
+    out.append((f" local  {lip}:{lport}{loop}", 0))
+    if cl.seen_as:
+        out.append((f" server sees {cl.seen_as[0]}:{cl.seen_as[1]}", 0))
+    out.append((f" ping {fmt_ms(cl.net.rtt)}  jitter {fmt_ms(cl.net.jitter)}", 0))
+    if not ni:
+        out.append(("waiting for the first report" + cl.G["ellipsis"], curses.A_DIM))
+        return out
+    out.append(("CONNECTIONS", B))
+    conns = sorted(ni["conns"], key=lambda c: (c["slot"] is None, c["slot"] or 0, c["id"]))
+    for c in conns:
+        label = str(c["slot"]) if c["slot"] else "S"
+        tags = (" host" if c["host"] else "") + (" (you)" if c["id"] == cl.me else "")
+        attr = slot_attr(c["slot"]) | B
+        out.append((f"{label} {c['name'][:12]}{tags}", attr))
+        out.append((f"   {c['ip']}:{c['port']}", slot_attr(c["slot"])))
+        out.append((f"   mac {c['mac']}", slot_attr(c["slot"])))
+        out.append((f"   ping {fmt_ms(c['rtt'])}  {c['hostname'][:18]}", slot_attr(c["slot"])))
+    return out
+
+
+def traffic_lines(cl, width):
+    B = curses.A_BOLD
+    n = cl.net
+    rxb, rxm, txb, txm = cl.rates
+    avg_in = n.rx_bytes / n.rx_msgs if n.rx_msgs else 0
+    avg_out = n.tx_bytes / n.tx_msgs if n.tx_msgs else 0
+    row = lambda label, a, b: (f" {label:<10}{a:>12}{b:>12}", 0)
+    out = [("THIS CLIENT", B),
+           (f" {'':<10}{'received':>12}{'sent':>12}", curses.A_DIM),
+           row("msgs/s", f"{rxm:.1f}", f"{txm:.1f}"),
+           row("bytes/s", fmt_bytes(rxb), fmt_bytes(txb)),
+           row("avg msg", fmt_bytes(avg_in), fmt_bytes(avg_out)),
+           row("total", fmt_bytes(n.rx_bytes), fmt_bytes(n.tx_bytes)),
+           row("messages", str(n.rx_msgs), str(n.tx_msgs)),
+           ("", 0)]
+    ni = cl.netinfo
+    if ni:
+        out.append(("SERVER, PER CONNECTION (per second)", B))
+        out.append((f" {'':<12}{'to them':>11}{'from them':>11}", curses.A_DIM))
+        conns = sorted(ni["conns"], key=lambda c: (c["slot"] is None, c["slot"] or 0))
+        for c in conns:
+            label = str(c["slot"]) if c["slot"] else "S"
+            r = c["rates"]
+            out.append((f" {label} {c['name'][:10]:<10}{fmt_bytes(r[0]):>11}{fmt_bytes(r[2]):>11}",
+                        slot_attr(c["slot"])))
+        s = ni["server"]
+        budget = 1000 / s["target_hz"]
+        out.append(("", 0))
+        out.append((f" server: {s['tick_ms']:.1f} ms work per {budget:.0f} ms tick", 0))
+    return out
+
+
+def packet_lines(cl, width, height):
+    G = cl.G
+    log = cl.frozen_log if cl.frozen_log is not None else cl.net.log_snapshot()
+    flt = PACKET_FILTERS[cl.packet_filter]
+    if flt == "no ticks":
+        log = [e for e in log if e[2] not in NOISY]
+    elif flt == "sent only":
+        log = [e for e in log if e[1] == "send"]
+    state = "FROZEN" if cl.frozen_log is not None else "live"
+    header = (f"[f] filter: {flt}   [z] {state}", curses.A_DIM)
+    # Wide screens show one message per line; the narrow side panel wraps
+    # each message onto up to 3 lines so the interesting part stays visible.
+    max_lines = 1 if width >= 100 else 3
+    entries = []
+    budget = max(0, height - 1)
+    for ts, direction, mtype, text in reversed(log):
+        if budget <= 0:
+            break
+        arrow = G["send"] if direction == "send" else G["recv"]
+        stamp = time.strftime("%S", time.localtime(ts)) + f".{int(ts * 10) % 10}"
+        line = f"{stamp} {arrow} {text}"
+        chunks = [line[i:i + width] for i in range(0, len(line), width)] or [""]
+        if len(chunks) > max_lines:
+            chunks = chunks[:max_lines]
+            chunks[-1] = chunks[-1][: width - len(G["ellipsis"])] + G["ellipsis"]
+        chunks = chunks[-budget:]
+        attr = curses.A_BOLD if direction == "send" else (curses.A_DIM if mtype in NOISY else 0)
+        entries.append([(c, attr) for c in chunks])
+        budget -= len(chunks)
+    out = [header]
+    for e in reversed(entries):
+        out.extend(e)
+    return out
+
+
+def stats_lines(cl, width):
+    B = curses.A_BOLD
+    if not cl.stats:
+        return [("Stats appear once a round starts.", curses.A_DIM)]
+    out = [("THIS ROUND", B),
+           (f" {'rider':<7}{'dist':>5}{'turns':>6}{'boost':>6}{'pick':>5}{'time':>6}", curses.A_DIM)]
+    for k in sorted(cl.stats, key=int):
+        st = cl.stats[k]
+        cid = int(k)
+        cv = cl.cycles.get(cid)
+        name = cv.name if cv else k
+        out.append((f" {name[:7]:<7}{st['dist']:>5}{st['turns']:>6}{st['boost_s']:>5.1f}s"
+                    f"{st['pickups']:>5}{st['time_s']:>5.0f}s", slot_attr(cid) | B))
+        status = cl.describe_cause(st["cause"]) if st["cause"] else "still riding"
+        out.append((f"   {status}", slot_attr(cid)))
+    out.append(("", 0))
+    out.append((" dist = cells ridden, time = seconds alive", curses.A_DIM))
+    return out
+
+
+def draw_panel(win, cl, y, x, h, w):
+    view = VIEWS[cl.view]
+    draw_box(win, y, x, h, w, cl.G, curses.color_pair(WALL_PAIR),
+             title=f" {view.upper()} {cl.G['sep']} Tab: next {cl.G['sep']} "
+                   f"i: {'back' if cl.info_full else 'full'} ")
+    iw, ih = w - 2, h - 2
+    if view == "network":
+        lines = net_lines(cl, iw)
+    elif view == "traffic":
+        lines = traffic_lines(cl, iw)
+    elif view == "packets":
+        lines = packet_lines(cl, iw, ih)
+    else:
+        lines = stats_lines(cl, iw)
+    for i, (text, attr) in enumerate(lines[:ih]):
+        safe_addstr(win, y + 1 + i, x + 1, text[:iw], attr)
+
+
+def draw_full_info(win, cl):
+    win.erase()
+    rows, cols = win.getmaxyx()
+    draw_panel(win, cl, 0, 0, rows - 1, cols)
+    safe_addstr(win, rows - 1, 1, "[i] back   [Tab] next view   [q] quit", curses.A_DIM)
+
+
+# --- screens --------------------------------------------------------------------
 
 def draw_lobby(win, cl):
     win.erase()
-    lob = cl.lobby
+    rows, cols = win.getmaxyx()
+    G = cl.G
+    show_panel = cols >= LOBBY_MIN_W + PANEL_W + 1 and rows >= 16
+    lw = cols - (PANEL_W + 2 if show_panel else 0)
+    if show_panel:
+        draw_panel(win, cl, 0, lw + 1, rows - 1, PANEL_W)
     title_attr = curses.color_pair(TITLE_PAIR) | curses.A_BOLD
-    for i, line in enumerate(TITLE):
-        center(win, 1 + i, line, title_attr)
+    for i, line in enumerate(G["title"]):
+        center(win, 1 + i, line, title_attr, 0, lw)
+    lob = cl.lobby
+    row = 2 + len(G["title"])
     if lob is None:
-        center(win, 6, "Connecting…")
+        center(win, row + 1, "Connecting" + G["ellipsis"], 0, 0, lw)
         return
-    row = 5
     if lob["state"] == "playing":
-        center(win, row, "A match is in progress — you'll join the next one.", curses.A_DIM)
+        center(win, row, "A match is in progress - you'll join the next one.",
+               curses.A_DIM, 0, lw)
     row += 2
-    center(win, row, "─── RIDERS ───", curses.A_BOLD)
+    center(win, row, f"Join this game:  python3 -m lightcycles join {lob['ip']}"
+           + ("" if lob["port"] == protocol.DEFAULT_PORT else f" --port {lob['port']}"),
+           curses.A_BOLD, 0, lw)
+    row += 2
+    center(win, row, f"{G['rule'] * 3} RIDERS {G['rule'] * 3}", curses.A_BOLD, 0, lw)
     row += 1
     for s in lob["slots"]:
         sid = s["id"]
         if s["kind"] == "human":
             who = s["name"]
         elif s["kind"] == "bot":
-            who = f"[bot · {s['difficulty']}]"
+            who = f"[bot {G['sep']} {s['difficulty']}]"
         else:
-            who = "· empty ·"
-        mark = "  ◀ you" if sid == cl.slot else ""
-        line = f" {sid}  {COLOR_NAMES[sid]:<8} {who:<22}{mark}"
+            who = f"{G['sep']} empty {G['sep']}"
+        term = f"{s['term'][0]}x{s['term'][1]}" if s.get("term") else ""
+        mark = "  " + G["you"] if sid == cl.slot else ""
+        line = f" {sid}  {COLOR_NAMES[sid]:<8} {who:<20}{term:>8}{mark}"
         attr = curses.color_pair(sid) | (curses.A_BOLD if s["kind"] != "empty" else curses.A_DIM)
-        safe_addstr(win, row, max(0, (win.getmaxyx()[1] - 44) // 2), line, attr)
+        safe_addstr(win, row, max(0, (lw - 50) // 2), line, attr)
         row += 1
     row += 1
-    center(win, row, f"First to {lob['target']} round wins takes the match   ·   "
-                     f"spectators: {lob['spectators']}")
+    aw, ah = lob.get("arena", (0, 0))
+    fit = "auto-fit to the smallest screen" if lob.get("auto") else "fixed by host"
+    center(win, row, f"Arena {aw}x{ah} ({fit})   {G['sep']}   spectators: {lob['spectators']}",
+           0, 0, lw)
     row += 1
     onoff = lambda v: "ON " if v else "OFF"
-    center(win, row, f"Trails vanish on crash: {onoff(lob.get('vanish'))}   ·   "
-                     f"Boost pickup: {onoff(lob.get('pickups'))}")
+    center(win, row, f"First to {lob['target']}   {G['sep']}   vanishing trails: "
+                     f"{onoff(lob.get('vanish'))}  {G['sep']}  boost pickup: "
+                     f"{onoff(lob.get('pickups'))}", 0, 0, lw)
     row += 2
     if cl.slot is None:
-        center(win, row, "You are spectating.", curses.A_DIM)
+        center(win, row, "You are spectating.", curses.A_DIM, 0, lw)
         row += 1
     if cl.is_host():
-        center(win, row, f"Players join with:  python3 -m lightcycles join {lob['ip']}"
-                         + ("" if lob["port"] == protocol.DEFAULT_PORT else f" --port {lob['port']}"),
-               curses.A_BOLD)
-        row += 2
-        for line in ("[b] fill empty slots with bots    [1-4] cycle a slot: empty/easy/medium/hard",
-                     "[t] vanishing trails  [p] boost pickup  [+/-] rounds to win",
-                     "[Enter] start match    [q] quit"):
-            center(win, row, line)
+        for line in ("[b] fill empty slots with bots   [1-4] slot: empty/easy/medium/hard",
+                     "[t] vanishing trails   [p] boost pickup   [+/-] rounds to win",
+                     "[Enter] start match   [q] quit"):
+            center(win, row, line, 0, 0, lw)
             row += 1
     else:
-        center(win, row, "Waiting for the host to start…   [q] quit", curses.A_DIM)
+        center(win, row, "Waiting for the host to start" + G["ellipsis"] + "   [q] quit",
+               curses.A_DIM, 0, lw)
         row += 1
     row += 1
-    center(win, row, "Controls: arrows / WASD to steer · SPACE (hold) to boost · grab ◆ to refill", curses.A_DIM)
-
-
-def needed_size(cl):
-    return cl.h + 4, cl.w + 2
+    center(win, row, f"Steer: arrows/WASD {G['sep']} boost: SPACE {G['sep']} grab "
+                     f"{G['pickup']} to refill", curses.A_DIM, 0, lw)
+    row += 1
+    center(win, row, "[Tab] info views   [i] full-screen info", curses.A_DIM, 0, lw)
 
 
 def draw_game(win, cl):
     win.erase()
     rows, cols = win.getmaxyx()
-    need_r, need_c = needed_size(cl)
-    if rows < need_r or cols < need_c:
+    G = cl.G
+    bw, bh = cl.w + 2, cl.h + 2
+    need_r = cl.h + 4
+    if rows < need_r or cols < bw:
         center(win, rows // 2 - 1, "Terminal too small!", curses.A_BOLD)
-        center(win, rows // 2, f"Need {need_c}×{need_r}, have {cols}×{rows}. Please enlarge it.")
+        center(win, rows // 2, f"Need {bw}x{need_r}, have {cols}x{rows}.")
+        center(win, rows // 2 + 1, "Press i for the info screen.", curses.A_DIM)
         return
-    ox = (cols - need_c) // 2
+    show_panel = cols >= bw + 1 + PANEL_W
+    total_w = bw + (1 + PANEL_W if show_panel else 0)
+    ox = (cols - total_w) // 2
     oy = 1
     # header
     me = f"you are {COLOR_NAMES[cl.slot]}" if cl.slot in cl.cycles else "spectating"
-    safe_addstr(win, 0, ox, f" LIGHT CYCLES · first to {cl.target} · {me}",
+    safe_addstr(win, 0, ox, f" LIGHT CYCLES {G['sep']} first to {cl.target} {G['sep']} {me}",
                 curses.color_pair(TITLE_PAIR) | curses.A_BOLD)
-    # border
-    wall = curses.color_pair(WALL_PAIR)
-    safe_addstr(win, oy, ox, "╔" + "═" * cl.w + "╗", wall)
-    for y in range(cl.h):
-        safe_addstr(win, oy + 1 + y, ox, "║", wall)
-        safe_addstr(win, oy + 1 + y, ox + cl.w + 1, "║", wall)
-    safe_addstr(win, oy + cl.h + 1, ox, "╚" + "═" * cl.w + "╝", wall)
+    if cl.flash and time.monotonic() < cl.flash[1]:
+        text = cl.flash[0][: max(0, bw - 46)]
+        safe_addstr(win, 0, ox + bw - len(text) - 1, text, curses.A_BOLD)
+    draw_box(win, oy, ox, bh, bw, G, curses.color_pair(WALL_PAIR))
+    if show_panel:
+        draw_panel(win, cl, oy, ox + bw + 1, bh, PANEL_W)
     # trails
     for (x, y), (cid, glyph) in cl.cells.items():
         cv = cl.cycles.get(cid)
         attr = curses.color_pair(cid)
         if cv and not cv.alive:
             attr |= curses.A_DIM
-        elif glyph == HEAD:
+        elif glyph == G["head"]:
             attr |= curses.A_BOLD
         safe_addstr(win, oy + 1 + y, ox + 1 + x, glyph, attr)
     if cl.pickup:
         px, py = cl.pickup
-        safe_addstr(win, oy + 1 + py, ox + 1 + px, PICKUP,
+        safe_addstr(win, oy + 1 + py, ox + 1 + px, G["pickup"],
                     curses.color_pair(PICKUP_PAIR) | curses.A_BOLD)
     # HUD
-    hud_y = oy + cl.h + 2
+    hud_y = oy + bh
     x = ox
+    full, empty = G["bar"]
     for cid in sorted(cl.cycles):
         cv = cl.cycles[cid]
         bar_len = 5
         filled = int(round(bar_len * cv.boost / BOOST_MAX))
-        bar = "▮" * filled + "▯" * (bar_len - filled)
-        status = "✖" if not cv.alive else ("»" if cv.boosting else " ")
+        bar = full * filled + empty * (bar_len - filled)
+        status = G["dead"] if not cv.alive else (G["boosting"] if cv.boosting else " ")
         text = f"{cv.name[:7]:<7}{cl.scores.get(cid, 0):>2} {bar}{status}"
         attr = curses.color_pair(cid) | (curses.A_DIM if not cv.alive else curses.A_BOLD)
         if cid == cl.slot:
             attr |= curses.A_UNDERLINE
         safe_addstr(win, hud_y, x, text, attr)
         x += len(text) + 1
-    if cl.flash and time.monotonic() < cl.flash[1]:
-        text = cl.flash[0]
-        safe_addstr(win, 0, ox + need_c - len(text) - 1, text, curses.A_BOLD)
+    if not show_panel:
+        safe_addstr(win, hud_y, ox + bw - 7, "[i]nfo", curses.A_DIM)
     # overlays
     mid_y = oy + 1 + cl.h // 2
     if cl.countdown:
-        center(win, mid_y, f"  {cl.countdown}  ", curses.A_BOLD | curses.A_REVERSE)
+        center(win, mid_y, f"  {cl.countdown}  ", curses.A_BOLD | curses.A_REVERSE, ox, bw)
         if cl.slot in cl.cycles:
             center(win, mid_y + 2, f" You are {COLOR_NAMES[cl.slot].upper()} ",
-                   curses.color_pair(cl.slot) | curses.A_BOLD | curses.A_REVERSE)
+                   curses.color_pair(cl.slot) | curses.A_BOLD | curses.A_REVERSE, ox, bw)
     if cl.banner and time.monotonic() < cl.banner[1]:
         text, _, color = cl.banner
         attr = curses.A_BOLD | curses.A_REVERSE
         if color:
             attr |= curses.color_pair(color)
-        center(win, mid_y, f"  {text}  ", attr)
+        center(win, mid_y, f"  {text}  ", attr, ox, bw)
 
 
 def init_colors():
@@ -429,12 +755,17 @@ def init_colors():
 
 
 def run_ui(stdscr, cl):
-    curses.curs_set(0)
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
     stdscr.nodelay(True)
     stdscr.keypad(True)
     init_colors()
-    cl.start()
+    rows, cols = stdscr.getmaxyx()
+    cl.start((cols, rows))
     last_draw = 0.0
+    next_second = time.monotonic()
     while cl.quit_reason is None:
         # drain network
         try:
@@ -448,18 +779,30 @@ def run_ui(stdscr, cl):
             if key == -1:
                 break
             if key == curses.KEY_RESIZE:
+                rows, cols = stdscr.getmaxyx()
+                cl.net.send({"t": "term", "cols": cols, "rows": rows})
                 cl.dirty = True
                 continue
             cl.on_key(key)
+            cl.dirty = True
         now = time.monotonic()
+        if now >= next_second:
+            next_second = now + 1.0
+            cl.net.ping()
+            cl.tick_rates()
         if cl.flash and now >= cl.flash[1]:
             cl.flash = None
             cl.dirty = True
         if cl.banner and now >= cl.banner[1]:
             cl.banner = None
             cl.dirty = True
+        # the packet view changes constantly; redraw it a few times a second
+        if VIEWS[cl.view] == "packets" and cl.frozen_log is None and now - last_draw > 0.25:
+            cl.dirty = True
         if cl.dirty and now - last_draw >= 1 / 60:
-            if cl.mode == "game":
+            if cl.info_full:
+                draw_full_info(stdscr, cl)
+            elif cl.mode == "game":
                 draw_game(stdscr, cl)
             else:
                 draw_lobby(stdscr, cl)
@@ -469,13 +812,13 @@ def run_ui(stdscr, cl):
         time.sleep(0.005)
 
 
-def play(host, port, name, spectate=False, token=None):
+def play(host, port, name, spectate=False, token=None, glyph_set="auto"):
     locale.setlocale(locale.LC_ALL, "")
     try:
         net = Net(host, port)
     except OSError as e:
-        return f"Could not connect to {host}:{port} — {e}"
-    cl = Client(net, name, spectate=spectate, token=token)
+        return f"Could not connect to {host}:{port} - {e}"
+    cl = Client(net, name, spectate=spectate, token=token, glyph_set=glyph_set)
     try:
         curses.wrapper(run_ui, cl)
     except KeyboardInterrupt:

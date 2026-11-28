@@ -34,6 +34,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.port = self.listener.sockets[0].getsockname()[1]
 
     async def asyncTearDown(self):
+        # close any connections a failed test left open, so teardown can't hang
+        for c in list(self.server.conns):
+            c.writer.close()
         self.listener.close()
         await self.listener.wait_closed()
 
@@ -80,6 +83,31 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(end["winner"], (1, 3, 4))
         lob = await read_until(r1, lambda m: m["t"] == "lobby" and m["state"] == "lobby")
         self.assertEqual(lob["slots"][1]["kind"], "empty")
+        w1.close()
+
+    async def test_ping_term_and_net_report(self):
+        self.server.forced_w = self.server.forced_h = None   # use auto-fit
+        r1, w1, wel = await self.connect("host", token="tok", hostname="dell-07",
+                                         term=[170, 48])
+        self.assertEqual(wel["seen_as"][0], "127.0.0.1")
+        await send(w1, {"t": "ping", "id": 5})
+        pong = await read_until(r1, lambda m: m["t"] == "pong")
+        self.assertEqual(pong["id"], 5)
+        await send(w1, {"t": "ping", "id": 6, "rtt": 2.5})
+        await read_until(r1, lambda m: m["t"] == "pong" and m["id"] == 6)
+        await send(w1, {"t": "term", "cols": 120, "rows": 40})
+        lob = await read_until(r1, lambda m: m["t"] == "lobby"
+                               and m["slots"][0]["term"] == [120, 40])
+        self.assertEqual(lob["arena"], [120 - 2 - 41, 36])
+        for c in self.server.conns:
+            c.update_rates(1.0)
+        net = self.server.net_msg()
+        me = net["conns"][0]
+        self.assertEqual(me["rtt"], 2.5)
+        self.assertEqual(me["hostname"], "dell-07")
+        self.assertEqual(me["mac"], "this machine")
+        self.assertGreater(me["rx"][1], 3)
+        self.assertGreater(me["tx"][0], 100)
         w1.close()
 
     async def test_late_joiner_gets_snapshot(self):

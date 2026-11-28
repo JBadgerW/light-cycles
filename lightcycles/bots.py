@@ -1,11 +1,16 @@
 """Bot policies. Each bot looks at a game.Round and steers one Cycle."""
 
 import random
+import time
 from collections import deque
 
 from .game import DIRS, OPPOSITE
 
 DIFFICULTIES = ("easy", "medium", "hard")
+
+# A hard bot that takes longer than this per move searches less deeply from
+# then on, so slow machines (old Chromebooks) keep a steady 20 Hz tick.
+THINK_BUDGET_S = 0.008
 
 
 def _candidates(rnd, c):
@@ -60,12 +65,19 @@ class Bot:
     def __init__(self, difficulty="medium", rng=None):
         self.difficulty = difficulty if difficulty in DIFFICULTIES else "medium"
         self.rng = rng or random.Random()
+        self.depth = None        # BFS depth limit for the hard bot (None = whole board)
+        self.last_ms = 0.0
 
     def act(self, rnd, c):
         """Decide and apply direction/boost for cycle c (call before step)."""
         if not c.alive:
             return
+        t0 = time.perf_counter()
         d, boost = getattr(self, "_" + self.difficulty)(rnd, c)
+        took = time.perf_counter() - t0
+        self.last_ms = took * 1000
+        if self.difficulty == "hard" and took > THINK_BUDGET_S:
+            self.depth = 40 if self.depth is None else max(12, int(self.depth * 0.75))
         c.set_direction(d)
         if boost:
             c.request_boost(rnd.tick, ticks=2)
@@ -101,18 +113,17 @@ class Bot:
     def _hard(self, rnd, c):
         w = rnd.w
         opponents = [o for o in rnd.cycles.values() if o.id != c.id and o.alive]
-        opp_dist = bfs_grid(rnd, [o.y * w + o.x for o in opponents])
+        opp_dist, _ = bfs_grid(rnd, [o.y * w + o.x for o in opponents], self.depth)
         best, best_score, best_area, best_sep = c.dir, None, 0, True
         for d, nx, ny, ok in _candidates(rnd, c):
             if not ok:
                 continue
-            my = bfs_grid(rnd, [ny * w + nx])
-            area = territory = 0
+            my, seen = bfs_grid(rnd, [ny * w + nx], self.depth)
+            area = len(seen)
+            territory = 0
             separated = True
-            for i, dd in enumerate(my):
-                if dd < 0:
-                    continue
-                area += 1
+            for i in seen:
+                dd = my[i]
                 od = opp_dist[i]
                 if od >= 0:
                     separated = False
@@ -143,10 +154,12 @@ class Bot:
         return best, boost
 
 
-def bfs_grid(rnd, starts):
-    """BFS over free cells from start indexes; returns list of distances (-1 = unreached).
+def bfs_grid(rnd, starts, max_depth=None):
+    """BFS over free cells from start indexes.
 
-    Start cells themselves get distance 0 even though they are occupied.
+    Returns (dist, seen): dist is a list indexed by cell (-1 = unreached) and
+    seen lists every reached cell. Start cells get distance 0 even though they
+    are occupied.
     """
     w, h, grid = rnd.w, rnd.h, rnd.grid
     n = w * h
@@ -156,8 +169,9 @@ def bfs_grid(rnd, starts):
         if 0 <= i < n and dist[i] < 0:
             dist[i] = 0
             frontier.append(i)
+    seen = list(frontier)
     d = 0
-    while frontier:
+    while frontier and (max_depth is None or d < max_depth):
         d += 1
         nxt = []
         for i in frontier:
@@ -176,5 +190,6 @@ def bfs_grid(rnd, starts):
             j = i - w
             if j >= 0 and dist[j] < 0 and not grid[j]:
                 dist[j] = d; nxt.append(j)
+        seen.extend(nxt)
         frontier = nxt
-    return dist
+    return dist, seen

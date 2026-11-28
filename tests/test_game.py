@@ -142,3 +142,38 @@ class GameTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatsTests(unittest.TestCase):
+    def test_crash_causes(self):
+        # wall
+        r = Round(20, 12, [(1, "a"), (2, "b")])
+        r.cycles[1].queue_turn("U")
+        while r.cycles[1].alive:
+            r.step()
+        self.assertEqual(r.cycles[1].cause, "wall")
+        # someone else's trail
+        r = Round(40, 20, [(1, "a"), (2, "b")])
+        a = r.cycles[1]
+        r.grid[a.y * r.w + a.x + 1] = 2
+        r.step(); r.step()
+        self.assertEqual(r.causes, {1: "trail:2"})
+        # disconnect
+        r = Round(40, 20, [(1, "a"), (2, "b"), (3, "c")])
+        r.kill(3)
+        r.step()
+        self.assertEqual(r.causes, {3: "left"})
+
+    def test_stats_count_distance_turns_boost(self):
+        r = Round(60, 30, [(1, "a"), (2, "b")])
+        a = r.cycles[1]
+        run_ticks(r, 4)            # 2 cells
+        a.queue_turn("D")
+        run_ticks(r, 4)            # 2 more, 1 turn
+        a.request_boost(r.tick, ticks=4)
+        run_ticks(r, 4)            # boosting: 4 more
+        st = r.stats()["1"]
+        self.assertEqual(st["dist"], 8)
+        self.assertEqual(st["turns"], 1)
+        self.assertEqual(st["boost_s"], 0.2)
+        self.assertIsNone(st["cause"])

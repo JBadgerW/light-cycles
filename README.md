@@ -36,6 +36,9 @@ Up to 4 people can ride. Extra connections, or anyone using `--spectate`, watch 
 |--------------------|----------------------------------------------------|
 | Arrows / WASD      | Steer (you can queue two quick turns)              |
 | Space (tap/hold)   | Boost: double speed while the meter lasts          |
+| `Tab`              | Switch info view (network / traffic / packets / stats) |
+| `i`                | Full-screen info view (and back)                   |
+| `f` / `z`          | Packets view: change filter / freeze the feed      |
 | `q`                | Quit                                               |
 
 There is one boost pickup (◆) somewhere in the arena at any time. Ride over it to refill your boost meter. A new one appears in a random spot 2 seconds after it's grabbed. Medium and hard bots go after it when they're low on boost.
@@ -44,16 +47,45 @@ With **vanishing trails** (the default), a rider's trail disappears the moment t
 
 A cycle crashes if it hits a wall, any trail, or another cycle's head. The last cycle alive wins the round. The first rider to reach the target number of round wins takes the match, and then everyone returns to the lobby. If a player disconnects mid-match, their cycle crashes and a Medium bot takes their slot from the next round.
 
+## The info panel (for teaching)
+
+When there's room, a panel sits beside the arena and the lobby. On smaller screens, press `i` for a full-screen version. `Tab` switches between four views:
+
+* **Network**: the server's IP:port and hostname; this client's local address and the address the server sees; ping and jitter. For every connection it shows IP:port, MAC address (from the host's ARP table), ping and hostname.
+* **Traffic**: messages and bytes per second each way, average message size and totals for this client, plus what the server sends to and receives from each connection. It also shows how much of each 50 ms tick the server spends working.
+* **Packets**: the actual JSON messages this client sends (`>` or `→`) and receives (`<` or `←`). `f` cycles the filter (all / no ticks / sent only) and `z` freezes the feed so you can read it.
+* **Stats**: per rider for the current round: cells ridden, turns, seconds of boost, pickups, time alive and how they crashed.
+
+Things worth pointing out in class:
+
+* **Ports.** Every player connects to the same server port (7777), but each connection gets its own random *client port*. That's how one server keeps four conversations apart.
+* **Loopback.** The host's own client connects to `127.0.0.1`, a loopback address that never leaves the machine. Its ping is close to zero.
+* **Names vs. addresses.** Cloned Chromebooks often share one hostname, but every one has its own IP and MAC address.
+* **Layers.** The MAC address is the hardware address and only exists within the local network. A player who comes through a router shows "not on local subnet", because the host never learns their MAC.
+* **Small updates.** The server sends 20 small "tick" messages a second, containing only the cells that changed (about 4 KB/s), not the whole picture. Inputs are tiny, around 35 bytes each.
+* **Latency.** Press a key and the turn only shows up after a round trip to the server. Compare the ping of a wired machine with one on Wi-Fi.
+
+## Old Chromebooks / the Linux text console
+
+On a terminal-only Debian install, players use the raw Linux console (`TERM=linux`). That console's font can't show every symbol, so the game switches to a console-safe character set automatically.
+
+1. **Run `python3 -m lightcycles check` on one of the machines first.** It shows the terminal size, colors, the arena that would fit, whether port 7777 is free, and three sample lines of characters. If the auto-detected line looks wrong (boxes, blanks or `?`), pass `--glyphs console` or `--glyphs ascii` to `host`/`join`.
+2. **Screen size.** At 1366×768 with the standard 8×16 console font, the screen is about 170×48 characters. That fits the largest arena (110×40) plus the side panel. A bigger console font gives a smaller screen. The arena auto-fits to the smallest player's screen at the start of every round, and the lobby shows each player's screen size.
+3. **Speed.** Run `python3 -m lightcycles bench` on the host machine. It measures how long the bots take to think and says whether 4 hard bots will keep up. Hard bots also cut back their own search automatically when they run slow.
+4. **Network.** Before class, check that two machines can reach each other (e.g. `ping <other-ip>`). Some school Wi-Fi networks block devices from talking to each other ("client isolation"). If so, no LAN game can work on that network.
+
 ## Options
 
 ```
-python3 -m lightcycles host [--name N] [--port 7777] [--width 76] [--height 34]
+python3 -m lightcycles host [--name N] [--port 7777] [--width W] [--height H]
                             [--rounds 5] [--spectate] [--headless] [--demo easy|medium|hard]
-                            [--keep-trails] [--no-pickup]
-python3 -m lightcycles join HOST [--name N] [--port 7777] [--spectate]
+                            [--keep-trails] [--no-pickup] [--glyphs auto|unicode|console|ascii]
+python3 -m lightcycles join HOST [--name N] [--port 7777] [--spectate] [--glyphs ...]
+python3 -m lightcycles check     # terminal + network check for this machine
+python3 -m lightcycles bench     # how fast this machine runs the bots
 ```
 
-* The arena is a fixed size for everyone. The default 76×34 needs a terminal of at least **78×38**. A smaller arena (e.g. `--width 60 --height 20`) suits smaller terminals.
+* The arena auto-fits to the smallest player's screen (30×14 up to 110×40), leaving room for the info panel when possible. `--width` and `--height` force a size instead.
 * `--headless` runs a dedicated server with no UI. The first player who joins becomes the lobby host.
 * `--demo hard` runs a headless server that loops bot-only matches forever. Watch with `join <ip> --spectate`.
 

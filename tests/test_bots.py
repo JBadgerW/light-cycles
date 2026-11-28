@@ -35,11 +35,30 @@ class BotTests(unittest.TestCase):
             self.assertTrue(r.over, diffs)
 
     def test_hard_beats_easy_usually(self):
+        # Disable the think-time budget so the result doesn't depend on CPU load.
+        from unittest import mock
+        from lightcycles import bots
+        patcher = mock.patch.object(bots, "THINK_BUDGET_S", 1e9)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         wins = 0
         for seed in range(6):
             r = play_bot_round(["hard", "easy"], seed=seed)
             wins += r.winner() == 1
         self.assertGreaterEqual(wins, 4)
+
+    def test_budget_reduces_search_depth_when_slow(self):
+        from unittest import mock
+        from lightcycles import bots
+        r = Round(76, 34, [(1, "a"), (2, "b")])
+        bot = Bot("hard")
+        with mock.patch.object(bots, "THINK_BUDGET_S", 0.0):
+            bot.act(r, r.cycles[1])
+            self.assertEqual(bot.depth, 40)
+            for _ in range(20):
+                bot.act(r, r.cycles[1])
+        self.assertEqual(bot.depth, 12)      # floor
+        self.assertTrue(r.cycles[1].alive)
 
     def test_hard_bot_is_fast_enough(self):
         r = Round(76, 34, [(1, "a"), (2, "b"), (3, "c"), (4, "d")])

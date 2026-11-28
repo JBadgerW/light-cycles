@@ -1,4 +1,10 @@
-"""Authoritative asyncio game server: lobby, match flow, tick loop, bots."""
+"""Authoritative asyncio game server: lobby, match flow, tick loop, bots.
+
+Besides running the game, the server measures and reports network facts for
+teaching: every connection's address and port, MAC address (from the host's
+ARP table), ping, and traffic counters. These go out once a second in a
+"net" message.
+"""
 
 import asyncio
 import socket
@@ -12,6 +18,14 @@ COUNTDOWN_SECS = 3
 ROUND_END_PAUSE = 3.0
 MATCH_END_PAUSE = 6.0
 MAX_NAME = 16
+NET_REPORT_SECS = 1.0
+
+# Auto-fit: the arena is sized to the smallest player's terminal.
+DEFAULT_W, DEFAULT_H = 76, 34     # used when no terminal sizes are known
+MIN_W, MIN_H = 30, 14
+MAX_W, MAX_H = 110, 40            # keeps rounds from dragging on huge screens
+PANEL_W = 40                      # info panel width beside the arena (client)
+MIN_W_WITH_PANEL = 50             # below this the panel is dropped instead
 
 
 def lan_ip():
@@ -26,6 +40,36 @@ def lan_ip():
         s.close()
 
 
+def arp_table(path="/proc/net/arp"):
+    """IP -> MAC from the kernel's ARP cache (Linux only; {} elsewhere)."""
+    table = {}
+    try:
+        with open(path) as f:
+            next(f, None)
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 4 and parts[3] != "00:00:00:00:00:00":
+                    table[parts[0]] = parts[3]
+    except OSError:
+        pass
+    return table
+
+
+def arena_for(terms, forced_w=None, forced_h=None):
+    """Pick the arena size that fits every (cols, rows) terminal in `terms`."""
+    if not terms:
+        w, h = DEFAULT_W, DEFAULT_H
+    else:
+        ws, hs = [], []
+        for cols, rows in terms:
+            with_panel = cols - 2 - (PANEL_W + 1)
+            ws.append(with_panel if with_panel >= MIN_W_WITH_PANEL else cols - 2)
+            hs.append(rows - 4)
+        w = max(MIN_W, min(MAX_W, min(ws)))
+        h = max(MIN_H, min(MAX_H, min(hs)))
+    return forced_w or w, forced_h or h
+
+
 class Conn:
     _next = 1
 
@@ -37,14 +81,35 @@ class Conn:
         self.wants_play = True
         self.slot = None
         self.closed = False
+        peer = writer.get_extra_info("peername") or ("?", 0)
+        self.ip, self.port = peer[0], peer[1]
+        self.hostname = ""
+        self.system = ""
+        self.term = None          # (cols, rows)
+        self.rtt = None           # ms, as measured and reported by the client
+        self.jitter = None
+        self.connected_at = time.monotonic()
+        self.tx_bytes = self.tx_msgs = self.rx_bytes = self.rx_msgs = 0
+        self._last = (0, 0, 0, 0)  # counters at the previous report
+        self.rates = (0.0, 0.0, 0.0, 0.0)  # tx_B/s, tx_msg/s, rx_B/s, rx_msg/s
 
-    def send(self, msg):
+    def write(self, data):
         if self.closed or self.writer.is_closing():
             return
         try:
-            self.writer.write(protocol.encode(msg))
+            self.writer.write(data)
+            self.tx_bytes += len(data)
+            self.tx_msgs += 1
         except (ConnectionError, RuntimeError):
             self.closed = True
+
+    def send(self, msg):
+        self.write(protocol.encode(msg))
+
+    def update_rates(self, dt):
+        now = (self.tx_bytes, self.tx_msgs, self.rx_bytes, self.rx_msgs)
+        self.rates = tuple(round((a - b) / dt, 1) for a, b in zip(now, self._last))
+        self._last = now
 
 
 class Slot:
@@ -79,12 +144,13 @@ class Slot:
 
 
 class GameServer:
-    def __init__(self, port=protocol.DEFAULT_PORT, width=76, height=34,
+    def __init__(self, port=protocol.DEFAULT_PORT, width=None, height=None,
                  host_token=None, demo=None, target=5, bind="0.0.0.0",
                  vanish=True, pickups=True):
         self.port = port
         self.bind = bind
-        self.w, self.h = width, height
+        self.forced_w, self.forced_h = width, height   # None = auto-fit
+        self.w, self.h = width or DEFAULT_W, height or DEFAULT_H
         self.host_token = host_token
         self.demo = demo                  # bot difficulty for demo mode, or None
         self.target = target
@@ -98,27 +164,37 @@ class GameServer:
         self.scores = {}
         self.match_task = None
         self.ip = lan_ip()
+        self.hostname = socket.gethostname()
+        self.started_at = time.monotonic()
+        self.tick_ms = 0.0        # average compute time per tick
+        self.tick_hz = 0.0        # measured tick rate
+        self._ticks_since_report = 0
         self.ready = None   # threading.Event set once listening (optional)
 
     # --- messaging ----------------------------------------------------
     def broadcast(self, msg):
         data = protocol.encode(msg)
         for c in list(self.conns):
-            if not c.closed and not c.writer.is_closing():
-                try:
-                    c.writer.write(data)
-                except (ConnectionError, RuntimeError):
-                    c.closed = True
+            c.write(data)
+
+    def planned_arena(self):
+        terms = [s.conn.term for s in self.slots
+                 if s.kind == "human" and s.conn and s.conn.term]
+        return arena_for(terms, self.forced_w, self.forced_h)
 
     def lobby_msg(self):
+        aw, ah = self.planned_arena()
         return {
             "t": "lobby",
             "state": self.state,
             "slots": [{"id": s.id, "kind": s.kind, "name": s.name,
-                       "difficulty": s.difficulty} for s in self.slots],
+                       "difficulty": s.difficulty,
+                       "term": list(s.conn.term) if s.conn and s.conn.term else None}
+                      for s in self.slots],
             "target": self.target,
             "vanish": self.vanish,
             "pickups": self.pickups,
+            "arena": [aw, ah], "auto": self.forced_w is None,
             "spectators": sum(1 for c in self.conns if c.slot is None),
             "host": self.host.cid if self.host else None,
             "ip": self.ip, "port": self.port,
@@ -127,6 +203,54 @@ class GameServer:
 
     def send_lobby(self):
         self.broadcast(self.lobby_msg())
+
+    def net_msg(self):
+        arp = arp_table()
+        now = time.monotonic()
+        conns = []
+        for c in self.conns:
+            if c.ip.startswith("127.") or c.ip in (self.ip, "::1"):
+                mac = "this machine"
+            else:
+                # No ARP entry means the packets came through a router, so
+                # the host never learns the sender's hardware address.
+                mac = arp.get(c.ip, "not on local subnet")
+            conns.append({
+                "id": c.cid, "name": c.name, "slot": c.slot,
+                "ip": c.ip, "port": c.port, "mac": mac,
+                "hostname": c.hostname, "system": c.system,
+                "term": list(c.term) if c.term else None,
+                "rtt": c.rtt, "jitter": c.jitter,
+                "up_s": int(now - c.connected_at),
+                "tx": [c.tx_bytes, c.tx_msgs], "rx": [c.rx_bytes, c.rx_msgs],
+                "rates": list(c.rates),
+                "host": c is self.host,
+            })
+        msg = {
+            "t": "net",
+            "server": {"ip": self.ip, "port": self.port, "hostname": self.hostname,
+                       "up_s": int(now - self.started_at),
+                       "tick_hz": round(self.tick_hz, 1), "target_hz": TICK_HZ,
+                       "tick_ms": round(self.tick_ms, 2)},
+            "conns": conns,
+        }
+        if self.round is not None:
+            msg["stats"] = self.round.stats()
+        return msg
+
+    async def net_loop(self):
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(NET_REPORT_SECS)
+            now = time.monotonic()
+            dt = max(1e-6, now - last)
+            last = now
+            self.tick_hz = self._ticks_since_report / dt
+            self._ticks_since_report = 0
+            for c in self.conns:
+                c.update_rates(dt)
+            if self.conns:
+                self.broadcast(self.net_msg())
 
     # --- slots --------------------------------------------------------
     def assign_slot(self, conn):
@@ -175,16 +299,22 @@ class GameServer:
             hello = protocol.decode(line) if line else None
             if not hello or hello.get("t") != "hello":
                 return
+            conn.rx_bytes += len(line)
+            conn.rx_msgs += 1
             conn.name = (str(hello.get("name") or "player").strip()
                          or "player")[:MAX_NAME]
             conn.wants_play = not hello.get("spectate")
+            conn.hostname = str(hello.get("hostname") or "")[:32]
+            conn.system = str(hello.get("system") or "")[:40]
+            self.set_term(conn, hello.get("term"))
             self.conns.append(conn)
             if self.host_token and hello.get("token") == self.host_token:
                 self.host = conn
             self.assign_slot(conn)
             self.pick_host()
             conn.send({"t": "welcome", "you": conn.cid, "slot": conn.slot,
-                       "w": self.w, "h": self.h})
+                       "w": self.w, "h": self.h,
+                       "seen_as": [conn.ip, conn.port]})
             self.send_lobby()
             if self.state == "playing" and self.round is not None:
                 conn.send({"t": "snapshot", **self.round.snapshot(),
@@ -193,6 +323,8 @@ class GameServer:
                 line = await reader.readline()
                 if not line:
                     break
+                conn.rx_bytes += len(line)
+                conn.rx_msgs += 1
                 try:
                     msg = protocol.decode(line)
                 except ValueError:
@@ -207,6 +339,11 @@ class GameServer:
                 writer.close()
             except Exception:
                 pass
+
+    def set_term(self, conn, term):
+        if (isinstance(term, list) and len(term) == 2
+                and all(isinstance(v, int) and 0 < v < 1000 for v in term)):
+            conn.term = (term[0], term[1])
 
     def drop(self, conn):
         conn.closed = True
@@ -230,6 +367,22 @@ class GameServer:
 
     def on_message(self, conn, msg):
         t = msg.get("t")
+        if t == "ping":
+            conn.send({"t": "pong", "id": msg.get("id")})
+            rtt = msg.get("rtt")
+            if isinstance(rtt, (int, float)) and 0 <= rtt < 60000:
+                if conn.rtt is not None:
+                    dev = abs(rtt - conn.rtt)
+                    conn.jitter = round(dev if conn.jitter is None
+                                        else 0.8 * conn.jitter + 0.2 * dev, 2)
+                conn.rtt = round(float(rtt), 2)
+            return
+        if t == "term":
+            old = conn.term
+            self.set_term(conn, [msg.get("cols"), msg.get("rows")])
+            if conn.term != old and self.state == "lobby":
+                self.send_lobby()
+            return
         if t == "input":
             if self.state == "playing" and self.round and conn.slot:
                 c = self.round.cycles.get(conn.slot)
@@ -329,6 +482,8 @@ class GameServer:
             self.send_lobby()
 
     async def play_round(self, ids):
+        # Re-fit every round so a player who resized their terminal is covered.
+        self.w, self.h = self.planned_arena()
         rnd = Round(self.w, self.h, [(sid, self.slots[sid - 1].name) for sid in ids],
                     vanish=self.vanish, pickups=self.pickups)
         self.round = rnd
@@ -345,22 +500,33 @@ class GameServer:
         period = 1.0 / TICK_HZ
         next_t = time.monotonic()
         while not rnd.over:
+            t0 = time.perf_counter()
             for sid in ids:
                 s = self.slots[sid - 1]
                 c = rnd.cycles[sid]
                 if s.bot is not None and c.alive and rnd.will_move(c):
                     s.bot.act(rnd, c)
             moves, deaths = rnd.step()
-            self.broadcast({
+            msg = {
                 "t": "tick", "tick": rnd.tick,
                 "moves": [list(m) for m in moves],
                 "deaths": deaths,
-                "cleared": rnd.cleared,
-                "picked": rnd.picked,
-                "pickup": list(rnd.pickup) if rnd.pickup else None,
                 "boost": {str(c.id): [round(c.boost), c.boosting]
                           for c in rnd.cycles.values()},
-            })
+            }
+            # Only include the optional fields when something happened, so a
+            # typical tick message stays small (worth pointing out in class).
+            if rnd.causes:
+                msg["causes"] = {str(k): v for k, v in rnd.causes.items()}
+            if rnd.cleared:
+                msg["cleared"] = rnd.cleared
+            if rnd.picked:
+                msg["picked"] = rnd.picked
+            msg["pickup"] = list(rnd.pickup) if rnd.pickup else None
+            self.broadcast(msg)
+            self._ticks_since_report += 1
+            took = (time.perf_counter() - t0) * 1000
+            self.tick_ms = took if self.tick_ms == 0 else 0.9 * self.tick_ms + 0.1 * took
             next_t += period
             delay = next_t - time.monotonic()
             if delay > 0:
@@ -373,7 +539,7 @@ class GameServer:
             self.scores[win] = self.scores.get(win, 0) + 1
         self.broadcast({"t": "round_end", "winner": win,
                         "name": self.slots[win - 1].name if win else None,
-                        "scores": self.score_list()})
+                        "scores": self.score_list(), "stats": rnd.stats()})
 
     # --- demo mode ----------------------------------------------------
     async def demo_loop(self):
@@ -391,6 +557,7 @@ class GameServer:
                                             reuse_address=True)
         if self.ready is not None:
             self.ready.set()
+        asyncio.ensure_future(self.net_loop())
         if self.demo is not None:
             asyncio.ensure_future(self.demo_loop())
         async with server:

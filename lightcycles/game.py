@@ -33,6 +33,13 @@ class Cycle:
         self.boosting = False     # whether boost was active on the last tick
         self.queue = []
         self.trail = [(x, y)]
+        # per-round statistics
+        self.dist = 0
+        self.turns = 0
+        self.boost_ticks = 0
+        self.pickups = 0
+        self.cause = None         # wall | head-on | own | trail:<id> | left
+        self.died_tick = None
 
     def queue_turn(self, d):
         if d not in DIRS:
@@ -57,6 +64,15 @@ class Cycle:
             "dir": self.dir, "alive": self.alive,
             "boost": round(self.boost), "boosting": self.boosting,
             "trail": [list(p) for p in self.trail],
+        }
+
+    def stats(self, now):
+        end = self.died_tick if self.died_tick is not None else now
+        return {
+            "dist": self.dist, "turns": self.turns,
+            "boost_s": round(self.boost_ticks / TICK_HZ, 1),
+            "pickups": self.pickups, "time_s": round(end / TICK_HZ, 1),
+            "cause": self.cause,
         }
 
 
@@ -91,6 +107,7 @@ class Round:
         self.pickup_due = PICKUP_FIRST_TICK if pickups else None
         self.cleared = []                  # ids whose trails vanished on the last step
         self.picked = []                   # ids that grabbed the pickup on the last step
+        self.causes = {}                   # id -> crash cause, for deaths on the last step
         starts = start_positions(w, h)
         for cid, name in players:
             x, y, d = starts[cid - 1]
@@ -126,11 +143,18 @@ class Round:
         return c.alive and (self.boost_active(c, nxt) or nxt % NORMAL_PERIOD == 0)
 
     # --- simulation ---------------------------------------------------
-    def kill(self, cid):
+    def _die(self, c, cause):
+        c.alive = False
+        c.boosting = False
+        c.cause = cause
+        c.died_tick = self.tick
+        self.causes[c.id] = cause
+
+    def kill(self, cid, cause="left"):
         c = self.cycles.get(cid)
         if c and c.alive:
-            c.alive = False
-            c.boosting = False
+            self._die(c, cause)
+            self.causes.pop(cid, None)   # reported with the next step
             self._pending_deaths.append(cid)
             return True
         return False
@@ -161,6 +185,7 @@ class Round:
         self.tick += 1
         self.cleared = []
         self.picked = []
+        self.causes = {cid: self.cycles[cid].cause for cid in self._pending_deaths}
         t = self.tick
         movers = []
         for c in self.cycles.values():
@@ -169,12 +194,14 @@ class Round:
             boosting = self.boost_active(c, t)
             c.boosting = boosting
             if boosting:
+                c.boost_ticks += 1
                 c.boost = max(0.0, c.boost - BOOST_DRAIN)
             else:
                 c.boost = min(BOOST_MAX, c.boost + BOOST_REGEN)
             if boosting or t % NORMAL_PERIOD == 0:
                 if c.queue:
                     c.dir = c.queue.pop(0)
+                    c.turns += 1
                 dx, dy = DIRS[c.dir]
                 movers.append((c, c.x + dx, c.y + dy))
 
@@ -186,19 +213,29 @@ class Round:
         self._pending_deaths = []
         survivors = []
         for c, nx, ny in movers:
-            if not self.free(nx, ny) or counts[(nx, ny)] > 1:
-                c.alive = False
-                c.boosting = False
+            if not self.in_bounds(nx, ny):
+                cause = "wall"
+            elif self.grid[ny * self.w + nx]:
+                owner = self.grid[ny * self.w + nx]
+                cause = "own" if owner == c.id else f"trail:{owner}"
+            elif counts[(nx, ny)] > 1:
+                cause = "head-on"
+            else:
+                cause = None
+            if cause:
+                self._die(c, cause)
                 deaths.append(c.id)
             else:
                 survivors.append((c, nx, ny))
         for c, nx, ny in survivors:
             c.x, c.y = nx, ny
             c.trail.append((nx, ny))
+            c.dist += 1
             self.grid[ny * self.w + nx] = c.id
             moves.append((c.id, nx, ny))
             if self.pickup == (nx, ny):
                 c.boost = BOOST_MAX
+                c.pickups += 1
                 self.picked.append(c.id)
                 self.pickup = None
                 self.pickup_due = t + PICKUP_RESPAWN
@@ -210,6 +247,9 @@ class Round:
             if not self.spawn_pickup():
                 self.pickup_due = t + PICKUP_RESPAWN
         return moves, deaths
+
+    def stats(self):
+        return {str(c.id): c.stats(self.tick) for c in self.cycles.values()}
 
     def snapshot(self):
         return {
