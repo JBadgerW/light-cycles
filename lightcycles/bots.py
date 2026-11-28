@@ -46,6 +46,16 @@ def flood_area(rnd, sx, sy, cap):
     return n
 
 
+def _pickup_bonus(rnd, c, nx, ny, bonus):
+    """Reward stepping toward the boost pickup when the meter is low."""
+    p = rnd.pickup
+    if p is None or c.boost > 60:
+        return 0
+    before = abs(p[0] - c.x) + abs(p[1] - c.y)
+    after = abs(p[0] - nx) + abs(p[1] - ny)
+    return bonus if after < before and before <= 30 else 0
+
+
 class Bot:
     def __init__(self, difficulty="medium", rng=None):
         self.difficulty = difficulty if difficulty in DIFFICULTIES else "medium"
@@ -77,9 +87,13 @@ class Bot:
             if not ok:
                 continue
             score = flood_area(rnd, nx, ny, 400)
+            if score > 100:
+                score += _pickup_bonus(rnd, c, nx, ny, 30)
             if _head_risk(rnd, c, nx, ny):
                 score //= 4
             score += self.rng.random() * 3   # break ties / avoid mirror play
+            if d == c.dir:
+                score += 4                    # ...but don't zigzag in open space
             if score > best_score:
                 best, best_score = d, score
         return best, False
@@ -113,11 +127,15 @@ class Bot:
                 score = area * 10 + walls * 3
             else:
                 score = territory * 10 + area
+                if area > 150:
+                    score += _pickup_bonus(rnd, c, nx, ny, 60)
                 if area < 40:
                     score = area * 10   # don't enter a pocket to win territory
                 if _head_risk(rnd, c, nx, ny):
                     score //= 6
             score += self.rng.random() * 5
+            if d == c.dir:
+                score += 6
             if best_score is None or score > best_score:
                 best, best_score, best_area, best_sep = d, score, area, separated
         near = min((abs(o.x - c.x) + abs(o.y - c.y) for o in opponents), default=99)

@@ -35,6 +35,10 @@ def main(argv=None):
     h.add_argument("--demo", choices=DIFFICULTIES, metavar="DIFFICULTY",
                    help="headless: fill all slots with bots and loop matches forever")
     h.add_argument("--spectate", action="store_true", help="host without taking a slot")
+    h.add_argument("--vanish", action="store_true",
+                   help="crashed riders' trails disappear (toggle in lobby with t)")
+    h.add_argument("--no-pickup", action="store_true",
+                   help="no boost pickup on the field (toggle in lobby with p)")
 
     j = sub.add_parser("join", help="join a game hosted on the LAN")
     j.add_argument("host", help="host IP address or hostname")
@@ -56,7 +60,8 @@ def main(argv=None):
 
     if args.headless or args.demo:
         server = GameServer(port=args.port, width=args.width, height=args.height,
-                            demo=args.demo, target=args.rounds)
+                            demo=args.demo, target=args.rounds,
+                            vanish=args.vanish, pickups=not args.no_pickup)
         print(f"Light Cycles server on {server.ip}:{args.port} "
               f"({args.width}x{args.height}). Ctrl-C to stop.")
         try:
@@ -70,7 +75,8 @@ def main(argv=None):
 
     token = secrets.token_hex(16)
     server = GameServer(port=args.port, width=args.width, height=args.height,
-                        host_token=token, target=args.rounds)
+                        host_token=token, target=args.rounds,
+                        vanish=args.vanish, pickups=not args.no_pickup)
     server.ready = threading.Event()
     errors = []
 

@@ -15,6 +15,8 @@ CURSES_COLORS = {1: curses.COLOR_CYAN, 2: curses.COLOR_YELLOW,
                  3: curses.COLOR_MAGENTA, 4: curses.COLOR_GREEN}
 WALL_PAIR = 5
 TITLE_PAIR = 6
+PICKUP_PAIR = 7
+PICKUP = "◆"
 
 # sides a trail cell connects to -> box-drawing glyph
 GLYPHS = {
@@ -126,6 +128,8 @@ class Client:
         self.scores = {}
         self.target = 5
         self.countdown = None
+        self.pickup = None           # (x, y) of the boost pickup, if any
+        self.flash = None            # (text, until) small HUD notice
         self.banner = None           # (text, until_time, color_id)
         self.quit_reason = None
         self.dirty = True
@@ -183,6 +187,7 @@ class Client:
         self.target = msg.get("target", self.target)
         self.cycles = {}
         self.cells = {}
+        self.pickup = tuple(msg["pickup"]) if msg.get("pickup") else None
         for d in msg["cycles"]:
             cv = CycleView(d)
             self.cycles[cv.id] = cv
@@ -208,6 +213,18 @@ class Client:
         for cid in msg["deaths"]:
             if cid in self.cycles:
                 self.cycles[cid].alive = False
+        cleared = set(msg.get("cleared", []))
+        if cleared:
+            self.cells = {p: v for p, v in self.cells.items() if v[0] not in cleared}
+            for cid in cleared:
+                if cid in self.cycles:
+                    self.cycles[cid].trail = []
+        p = msg.get("pickup")
+        self.pickup = tuple(p) if p else None
+        for cid in msg.get("picked", []):
+            cv = self.cycles.get(cid)
+            who = "You" if cid == self.slot else (cv.name if cv else "?")
+            self.flash = (f"⚡ {who} grabbed the boost!", time.monotonic() + 1.5)
         for k, (b, on) in msg.get("boost", {}).items():
             cv = self.cycles.get(int(k))
             if cv:
@@ -234,6 +251,10 @@ class Client:
                 self.net.send({"t": "fill_bots", "difficulty": "medium"})
             elif ord("1") <= key <= ord("4"):
                 self.net.send({"t": "cycle_slot", "slot": key - ord("0")})
+            elif key in (ord("t"), ord("T")):
+                self.net.send({"t": "toggle", "setting": "vanish"})
+            elif key in (ord("p"), ord("P")):
+                self.net.send({"t": "toggle", "setting": "pickups"})
             elif key in (ord("+"), ord("=")):
                 self.net.send({"t": "set_target", "n": self.target + 1})
             elif key in (ord("-"), ord("_")):
@@ -297,6 +318,10 @@ def draw_lobby(win, cl):
     row += 1
     center(win, row, f"First to {lob['target']} round wins takes the match   ·   "
                      f"spectators: {lob['spectators']}")
+    row += 1
+    onoff = lambda v: "ON " if v else "OFF"
+    center(win, row, f"Trails vanish on crash: {onoff(lob.get('vanish'))}   ·   "
+                     f"Boost pickup: {onoff(lob.get('pickups'))}")
     row += 2
     if cl.slot is None:
         center(win, row, "You are spectating.", curses.A_DIM)
@@ -307,14 +332,15 @@ def draw_lobby(win, cl):
                curses.A_BOLD)
         row += 2
         for line in ("[b] fill empty slots with bots    [1-4] cycle a slot: empty/easy/medium/hard",
-                     "[+/-] rounds to win    [Enter] start match    [q] quit"):
+                     "[t] vanishing trails  [p] boost pickup  [+/-] rounds to win",
+                     "[Enter] start match    [q] quit"):
             center(win, row, line)
             row += 1
     else:
         center(win, row, "Waiting for the host to start…   [q] quit", curses.A_DIM)
         row += 1
     row += 1
-    center(win, row, "Controls: arrows / WASD to steer · SPACE (hold) to boost", curses.A_DIM)
+    center(win, row, "Controls: arrows / WASD to steer · SPACE (hold) to boost · grab ◆ to refill", curses.A_DIM)
 
 
 def needed_size(cl):
@@ -351,6 +377,10 @@ def draw_game(win, cl):
         elif glyph == HEAD:
             attr |= curses.A_BOLD
         safe_addstr(win, oy + 1 + y, ox + 1 + x, glyph, attr)
+    if cl.pickup:
+        px, py = cl.pickup
+        safe_addstr(win, oy + 1 + py, ox + 1 + px, PICKUP,
+                    curses.color_pair(PICKUP_PAIR) | curses.A_BOLD)
     # HUD
     hud_y = oy + cl.h + 2
     x = ox
@@ -366,6 +396,9 @@ def draw_game(win, cl):
             attr |= curses.A_UNDERLINE
         safe_addstr(win, hud_y, x, text, attr)
         x += len(text) + 1
+    if cl.flash and time.monotonic() < cl.flash[1]:
+        text = cl.flash[0]
+        safe_addstr(win, 0, ox + need_c - len(text) - 1, text, curses.A_BOLD)
     # overlays
     mid_y = oy + 1 + cl.h // 2
     if cl.countdown:
@@ -392,6 +425,7 @@ def init_colors():
         curses.init_pair(cid, col, bg)
     curses.init_pair(WALL_PAIR, curses.COLOR_BLUE, bg)
     curses.init_pair(TITLE_PAIR, curses.COLOR_CYAN, bg)
+    curses.init_pair(PICKUP_PAIR, curses.COLOR_WHITE, bg)
 
 
 def run_ui(stdscr, cl):
@@ -418,6 +452,9 @@ def run_ui(stdscr, cl):
                 continue
             cl.on_key(key)
         now = time.monotonic()
+        if cl.flash and now >= cl.flash[1]:
+            cl.flash = None
+            cl.dirty = True
         if cl.banner and now >= cl.banner[1]:
             cl.banner = None
             cl.dirty = True

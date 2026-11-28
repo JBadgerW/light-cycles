@@ -1,5 +1,7 @@
 """Pure light-cycle rules engine: no networking, no curses."""
 
+import random
+
 DIRS = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
 OPPOSITE = {"U": "D", "D": "U", "L": "R", "R": "L"}
 
@@ -12,6 +14,10 @@ BOOST_HOLD_TICKS = 10  # one boost request keeps boosting this many ticks
 MAX_QUEUED_TURNS = 2
 
 NUM_SLOTS = 4
+
+PICKUP_FIRST_TICK = 1 * TICK_HZ   # first pickup appears 1s into the round
+PICKUP_RESPAWN = 2 * TICK_HZ      # next one appears 2s after a grab
+PICKUP_MIN_HEAD_DIST = 4          # never spawn right in front of a rider
 
 
 class Cycle:
@@ -66,14 +72,25 @@ def start_positions(w, h):
 
 
 class Round:
-    def __init__(self, w, h, players):
-        """players: iterable of (slot_id 1-4, name)."""
+    def __init__(self, w, h, players, vanish=False, pickups=False, rng=None):
+        """players: iterable of (slot_id 1-4, name).
+
+        vanish: a crashed cycle's trail is removed from the arena.
+        pickups: one boost pickup at a time; riding over it refills the meter.
+        """
         self.w = w
         self.h = h
         self.grid = bytearray(w * h)
         self.tick = 0
         self.cycles = {}
         self._pending_deaths = []
+        self.vanish = vanish
+        self.pickups = pickups
+        self.rng = rng or random.Random()
+        self.pickup = None                 # (x, y) or None
+        self.pickup_due = PICKUP_FIRST_TICK if pickups else None
+        self.cleared = []                  # ids whose trails vanished on the last step
+        self.picked = []                   # ids that grabbed the pickup on the last step
         starts = start_positions(w, h)
         for cid, name in players:
             x, y, d = starts[cid - 1]
@@ -118,9 +135,32 @@ class Round:
             return True
         return False
 
+    def clear_trail(self, cid):
+        c = self.cycles[cid]
+        for x, y in c.trail:
+            i = y * self.w + x
+            if self.grid[i] == cid:
+                self.grid[i] = 0
+        c.trail = []
+
+    def spawn_pickup(self):
+        heads = [(c.x, c.y) for c in self.alive()]
+        for _ in range(300):
+            x, y = self.rng.randrange(self.w), self.rng.randrange(self.h)
+            if self.free(x, y) and all(abs(x - hx) + abs(y - hy) >= PICKUP_MIN_HEAD_DIST
+                                       for hx, hy in heads):
+                self.pickup = (x, y)
+                return True
+        return False
+
     def step(self):
-        """Advance one tick. Returns (moves [(id,x,y)], deaths [id])."""
+        """Advance one tick. Returns (moves [(id,x,y)], deaths [id]).
+
+        Also sets self.cleared / self.picked / self.pickup for this tick.
+        """
         self.tick += 1
+        self.cleared = []
+        self.picked = []
         t = self.tick
         movers = []
         for c in self.cycles.values():
@@ -157,10 +197,24 @@ class Round:
             c.trail.append((nx, ny))
             self.grid[ny * self.w + nx] = c.id
             moves.append((c.id, nx, ny))
+            if self.pickup == (nx, ny):
+                c.boost = BOOST_MAX
+                self.picked.append(c.id)
+                self.pickup = None
+                self.pickup_due = t + PICKUP_RESPAWN
+        if self.vanish:
+            for cid in deaths:
+                self.clear_trail(cid)
+                self.cleared.append(cid)
+        if self.pickups and self.pickup is None and t >= self.pickup_due:
+            if not self.spawn_pickup():
+                self.pickup_due = t + PICKUP_RESPAWN
         return moves, deaths
 
     def snapshot(self):
         return {
             "w": self.w, "h": self.h, "tick": self.tick,
             "cycles": [c.to_dict() for c in self.cycles.values()],
+            "pickup": list(self.pickup) if self.pickup else None,
+            "vanish": self.vanish, "pickups": self.pickups,
         }

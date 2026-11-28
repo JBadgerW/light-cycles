@@ -80,13 +80,16 @@ class Slot:
 
 class GameServer:
     def __init__(self, port=protocol.DEFAULT_PORT, width=76, height=34,
-                 host_token=None, demo=None, target=5, bind="0.0.0.0"):
+                 host_token=None, demo=None, target=5, bind="0.0.0.0",
+                 vanish=False, pickups=True):
         self.port = port
         self.bind = bind
         self.w, self.h = width, height
         self.host_token = host_token
         self.demo = demo                  # bot difficulty for demo mode, or None
         self.target = target
+        self.vanish = vanish      # crashed riders' trails disappear
+        self.pickups = pickups    # one boost pickup on the field at a time
         self.slots = [Slot(i + 1) for i in range(NUM_SLOTS)]
         self.conns = []
         self.host = None
@@ -114,6 +117,8 @@ class GameServer:
             "slots": [{"id": s.id, "kind": s.kind, "name": s.name,
                        "difficulty": s.difficulty} for s in self.slots],
             "target": self.target,
+            "vanish": self.vanish,
+            "pickups": self.pickups,
             "spectators": sum(1 for c in self.conns if c.slot is None),
             "host": self.host.cid if self.host else None,
             "ip": self.ip, "port": self.port,
@@ -257,6 +262,11 @@ class GameServer:
                         s.make_bot(DIFFICULTIES[i + 1])
                     else:
                         s.clear()
+        elif t == "toggle":
+            if msg.get("setting") == "vanish":
+                self.vanish = not self.vanish
+            elif msg.get("setting") == "pickups":
+                self.pickups = not self.pickups
         elif t == "set_target":
             n = msg.get("n")
             if isinstance(n, int):
@@ -319,7 +329,8 @@ class GameServer:
             self.send_lobby()
 
     async def play_round(self, ids):
-        rnd = Round(self.w, self.h, [(sid, self.slots[sid - 1].name) for sid in ids])
+        rnd = Round(self.w, self.h, [(sid, self.slots[sid - 1].name) for sid in ids],
+                    vanish=self.vanish, pickups=self.pickups)
         self.round = rnd
         self.broadcast({"t": "round_start", **rnd.snapshot(),
                         "scores": self.score_list(), "target": self.target})
@@ -344,6 +355,9 @@ class GameServer:
                 "t": "tick", "tick": rnd.tick,
                 "moves": [list(m) for m in moves],
                 "deaths": deaths,
+                "cleared": rnd.cleared,
+                "picked": rnd.picked,
+                "pickup": list(rnd.pickup) if rnd.pickup else None,
                 "boost": {str(c.id): [round(c.boost), c.boosting]
                           for c in rnd.cycles.values()},
             })

@@ -24,6 +24,8 @@ Up to 4 people can ride. Extra connections, or anyone using `--spectate`, watch 
 |---------|------------------------------------------------------------|
 | `b`     | Fill every empty slot with a Medium bot                    |
 | `1`–`4` | Cycle that slot: empty → easy → medium → hard → empty      |
+| `t`     | Toggle vanishing trails (a crashed rider's trail disappears) |
+| `p`     | Toggle the boost pickup (on by default)                    |
 | `+`/`-` | Change the number of round wins needed to take the match   |
 | `Enter` | Start the match (needs at least 2 riders)                  |
 | `q`     | Quit (this ends the game for everyone)                     |
@@ -36,6 +38,10 @@ Up to 4 people can ride. Extra connections, or anyone using `--spectate`, watch 
 | Space (tap/hold)   | Boost: double speed while the meter lasts          |
 | `q`                | Quit                                               |
 
+There is one boost pickup (◆) somewhere in the arena at any time. Ride over it to refill your boost meter. A new one appears in a random spot 2 seconds after it's grabbed. Medium and hard bots go after it when they're low on boost.
+
+With **vanishing trails** on, a rider's trail disappears the moment they crash, which opens up the arena for everyone still alive.
+
 A cycle crashes if it hits a wall, any trail, or another cycle's head. The last cycle alive wins the round. The first rider to reach the target number of round wins takes the match, and then everyone returns to the lobby. If a player disconnects mid-match, their cycle crashes and a Medium bot takes their slot from the next round.
 
 ## Options
@@ -43,6 +49,7 @@ A cycle crashes if it hits a wall, any trail, or another cycle's head. The last 
 ```
 python3 -m lightcycles host [--name N] [--port 7777] [--width 76] [--height 34]
                             [--rounds 5] [--spectate] [--headless] [--demo easy|medium|hard]
+                            [--vanish] [--no-pickup]
 python3 -m lightcycles join HOST [--name N] [--port 7777] [--spectate]
 ```
 

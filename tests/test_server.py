@@ -56,6 +56,10 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         lob = await read_until(r1, lambda m: m["t"] == "lobby"
                                and all(s["kind"] != "empty" for s in m["slots"]))
         self.assertEqual([s["kind"] for s in lob["slots"]], ["human", "human", "bot", "bot"])
+        self.assertFalse(lob["vanish"])
+        await send(w1, {"t": "toggle", "setting": "vanish"})
+        lob = await read_until(r1, lambda m: m["t"] == "lobby" and m["vanish"])
+        self.assertTrue(lob["pickups"])
         for w in (w1, w2, w3):
             w.close()
 
@@ -69,6 +73,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         w2.close()
         tick = await read_until(r1, lambda m: m["t"] == "tick" and 2 in m["deaths"])
         self.assertIn(2, tick["deaths"])
+        self.assertEqual(tick["cleared"], [])  # vanish is off by default
         # host steers (just to exercise the path) and waits for the match end
         await send(w1, {"t": "input", "dir": "D"})
         end = await read_until(r1, lambda m: m["t"] == "match_end", timeout=120)

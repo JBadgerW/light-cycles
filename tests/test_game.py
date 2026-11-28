@@ -1,6 +1,7 @@
 import unittest
 
-from lightcycles.game import (BOOST_DRAIN, BOOST_MAX, NORMAL_PERIOD, Round,
+from lightcycles.game import (BOOST_DRAIN, BOOST_MAX, NORMAL_PERIOD,
+                              PICKUP_FIRST_TICK, PICKUP_RESPAWN, Round,
                               start_positions)
 
 
@@ -85,6 +86,52 @@ class GameTests(unittest.TestCase):
         self.assertIn(3, deaths)
         _, deaths = r.step()
         self.assertNotIn(3, deaths)
+
+    def test_vanish_clears_dead_trail(self):
+        r = Round(40, 20, [(1, "a"), (2, "b"), (3, "c")], vanish=True)
+        run_ticks(r, 6)
+        a = r.cycles[1]
+        self.assertGreater(r.grid.count(1), 1)
+        r.kill(1)
+        r.step()
+        self.assertEqual(r.grid.count(1), 0)
+        self.assertEqual(r.cleared, [1])
+        self.assertEqual(a.trail, [])
+        self.assertGreater(r.grid.count(2), 1)  # others untouched
+
+    def test_trails_stay_without_vanish(self):
+        r = Round(40, 20, [(1, "a"), (2, "b"), (3, "c")])
+        run_ticks(r, 6)
+        n = r.grid.count(1)
+        r.kill(1)
+        r.step()
+        self.assertEqual(r.grid.count(1), n)
+        self.assertEqual(r.cleared, [])
+
+    def test_pickup_spawns_and_refills(self):
+        r = Round(40, 20, [(1, "a"), (2, "b")], pickups=True)
+        self.assertIsNone(r.pickup)
+        run_ticks(r, PICKUP_FIRST_TICK)
+        self.assertIsNotNone(r.pickup)
+        px, py = r.pickup
+        self.assertTrue(r.free(px, py))
+        # move the pickup right in front of cycle 1 and drain its meter
+        a = r.cycles[1]
+        r.pickup = (a.x + 1, a.y)
+        a.boost = 10
+        while r.pickup and r.cycles[1].alive:
+            r.step()
+        self.assertEqual(r.picked, [1])
+        self.assertIsNone(r.pickup)
+        self.assertEqual(a.boost, BOOST_MAX)
+        # exactly one respawns after the delay
+        run_ticks(r, PICKUP_RESPAWN)
+        self.assertIsNotNone(r.pickup)
+
+    def test_no_pickup_when_disabled(self):
+        r = Round(40, 20, [(1, "a"), (2, "b")])
+        run_ticks(r, PICKUP_FIRST_TICK * 3)
+        self.assertIsNone(r.pickup)
 
     def test_start_positions_in_bounds_and_distinct(self):
         pts = start_positions(76, 34)
