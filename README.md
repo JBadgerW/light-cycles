@@ -2,6 +2,27 @@
 
 A 4-player light-cycle arena game for the terminal, in the style of Tron, played over a LAN. Pure Python 3 standard library (curses + asyncio). It runs on Linux and macOS and needs nothing installed.
 
+## Getting the game
+
+With git:
+
+```
+git clone https://github.com/JBadgerW/light-cycles.git
+cd light-cycles
+python3 -m lightcycles check
+```
+
+Without git (e.g. a minimal Debian install):
+
+```
+wget https://github.com/JBadgerW/light-cycles/archive/refs/heads/main.tar.gz
+tar xzf main.tar.gz
+cd light-cycles-main
+python3 -m lightcycles check
+```
+
+Run every command from inside that folder. `check` confirms the terminal and network are ready (see [Old Chromebooks](#old-chromebooks--the-linux-text-console) below).
+
 ## Quick start
 
 On the host machine:
