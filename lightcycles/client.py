@@ -33,6 +33,10 @@ KEYMAP = {
 }
 
 VIEWS = ("network", "traffic", "packets", "stats")
+# The info panel is redrawn at most this often. Text that changes faster than
+# this can't be read anyway, and every redraw of a scrolling feed rewrites
+# most of the panel, which is slow on the Linux text console.
+PANEL_INTERVAL = 0.25
 PACKET_FILTERS = ("all", "no ticks", "sent only")
 NOISY = {"tick", "ping", "pong", "net"}
 
@@ -211,7 +215,13 @@ class Client:
         self.flash = None            # (text, until) small header notice
         self.banner = None           # (text, until_time, color_id)
         self.quit_reason = None
-        self.dirty = True
+        # Drawing state. Most frames only touch the few cells that changed;
+        # `full` asks for the whole screen to be redrawn instead.
+        self.full = True
+        self.dirty = False           # header/HUD need a refresh
+        self.dirty_cells = set()     # arena cells to redraw
+        self.panel_due = True        # info panel content changed
+        self.layout = None           # set by draw_game_full
         # info panel
         self.netinfo = None
         self.stats = {}
@@ -234,30 +244,37 @@ class Client:
 
     def handle(self, msg):
         t = msg["t"]
-        if t in ("pong",):
+        if VIEWS[self.view] == "packets" or t in ("pong", "net"):
+            self.panel_due = True
+        if t == "pong":
             return
-        self.dirty = True
         if t == "welcome":
             self.me = msg["you"]
             self.slot = msg.get("slot")
             self.w, self.h = msg["w"], msg["h"]
             self.seen_as = msg.get("seen_as")
             self.mode = "lobby"
+            self.full = True
         elif t == "role":
             self.slot = msg.get("slot")
+            self.full = True
         elif t == "lobby":
             self.lobby = msg
             self.target = msg.get("target", self.target)
             if msg["state"] == "lobby":
                 self.mode = "lobby"
                 self.countdown = None
+            if self.mode != "game":
+                self.full = True
         elif t in ("round_start", "snapshot"):
             self.load_round(msg)
             self.mode = "game"
             self.banner = None
             self.countdown = None
             self.stats = {}
+            self.full = True
         elif t == "countdown":
+            self.full = True
             self.countdown = msg["n"]
             if msg["n"] == 0:
                 self.banner = ("GO!", time.monotonic() + 0.7, None)
@@ -269,12 +286,14 @@ class Client:
             if "stats" in msg:
                 self.stats = msg["stats"]
         elif t == "round_end":
+            self.full = True
             self.scores = {int(k): v for k, v in msg["scores"].items()}
             self.stats = msg.get("stats", self.stats)
             w = msg.get("winner")
             text = f"{msg['name']} wins the round!" if w else "Draw - everybody crashed!"
             self.banner = (text, time.monotonic() + 3.0, w)
         elif t == "match_end":
+            self.full = True
             self.scores = {int(k): v for k, v in msg["scores"].items()}
             self.banner = (f"*** {msg['name']} WINS THE MATCH ***",
                            time.monotonic() + 6.0, msg.get("winner"))
@@ -300,6 +319,8 @@ class Client:
                 self.cells[p] = (cv.id, trail_glyph(came, out, self.G))
 
     def apply_tick(self, msg):
+        self.dirty = True
+        dc = self.dirty_cells
         for cid, x, y in msg["moves"]:
             cv = self.cycles.get(cid)
             if cv is None:
@@ -310,21 +331,32 @@ class Client:
             self.cells[prev] = (cid, trail_glyph(came, d, self.G))
             cv.trail.append((x, y))
             self.cells[(x, y)] = (cid, self.G["head"])
+            dc.add(prev)
+            dc.add((x, y))
+        cleared = set(msg.get("cleared", []))
         for cid in msg["deaths"]:
             if cid in self.cycles:
                 self.cycles[cid].alive = False
+                if cid not in cleared:
+                    self.full = True     # its whole trail is redrawn dimmed
         for k, cause in msg.get("causes", {}).items():
             cv = self.cycles.get(int(k))
             who = "You" if int(k) == self.slot else (cv.name if cv else "?")
             self.flash = (f"{who} {self.describe_cause(cause)}", time.monotonic() + 2.0)
-        cleared = set(msg.get("cleared", []))
         if cleared:
+            dc.update(p for p, v in self.cells.items() if v[0] in cleared)
             self.cells = {p: v for p, v in self.cells.items() if v[0] not in cleared}
             for cid in cleared:
                 if cid in self.cycles:
                     self.cycles[cid].trail = []
         p = msg.get("pickup")
-        self.pickup = tuple(p) if p else None
+        p = tuple(p) if p else None
+        if p != self.pickup:
+            if self.pickup:
+                dc.add(self.pickup)
+            if p:
+                dc.add(p)
+            self.pickup = p
         for cid in msg.get("picked", []):
             cv = self.cycles.get(cid)
             who = "You" if cid == self.slot else (cv.name if cv else "?")
@@ -359,13 +391,16 @@ class Client:
             dt = max(1e-6, now - t0)
             self.rates = tuple((a - b) / dt for a, b in zip(counts, c0))
         self._rate_mark = (now, counts)
-        self.dirty = True
+        self.panel_due = True
 
     # --- input --------------------------------------------------------
     def is_host(self):
         return self.lobby is not None and self.lobby.get("host") == self.me
 
     def on_key(self, key):
+        if key in (9, curses.KEY_BTAB, ord("i"), ord("I"), ord("f"), ord("F"),
+                   ord("z"), ord("Z")):
+            self.full = True
         if key in (ord("q"), ord("Q")):
             self.quit_reason = "You left the game."
             return
@@ -585,8 +620,11 @@ def draw_panel(win, cl, y, x, h, w):
         lines = packet_lines(cl, iw, ih)
     else:
         lines = stats_lines(cl, iw)
-    for i, (text, attr) in enumerate(lines[:ih]):
-        safe_addstr(win, y + 1 + i, x + 1, text[:iw], attr)
+    # Pad every row so the panel can be redrawn in place without erasing
+    # the screen; curses then only sends the characters that changed.
+    for i in range(ih):
+        text, attr = lines[i] if i < len(lines) else ("", 0)
+        safe_addstr(win, y + 1 + i, x + 1, text[:iw].ljust(iw), attr)
 
 
 def draw_full_info(win, cl):
@@ -669,46 +707,51 @@ def draw_lobby(win, cl):
     center(win, row, "[Tab] info views   [i] full-screen info", curses.A_DIM, 0, lw)
 
 
-def draw_game(win, cl):
-    win.erase()
+def game_layout(win, cl):
     rows, cols = win.getmaxyx()
-    G = cl.G
     bw, bh = cl.w + 2, cl.h + 2
-    need_r = cl.h + 4
-    if rows < need_r or cols < bw:
-        center(win, rows // 2 - 1, "Terminal too small!", curses.A_BOLD)
-        center(win, rows // 2, f"Need {bw}x{need_r}, have {cols}x{rows}.")
-        center(win, rows // 2 + 1, "Press i for the info screen.", curses.A_DIM)
-        return
+    if rows < cl.h + 4 or cols < bw:
+        return {"small": True, "rows": rows, "cols": cols, "bw": bw, "need_r": cl.h + 4}
     show_panel = cols >= bw + 1 + PANEL_W
     total_w = bw + (1 + PANEL_W if show_panel else 0)
-    ox = (cols - total_w) // 2
-    oy = 1
-    # header
-    me = f"you are {COLOR_NAMES[cl.slot]}" if cl.slot in cl.cycles else "spectating"
-    safe_addstr(win, 0, ox, f" LIGHT CYCLES {G['sep']} first to {cl.target} {G['sep']} {me}",
-                curses.color_pair(TITLE_PAIR) | curses.A_BOLD)
-    if cl.flash and time.monotonic() < cl.flash[1]:
-        text = cl.flash[0][: max(0, bw - 46)]
-        safe_addstr(win, 0, ox + bw - len(text) - 1, text, curses.A_BOLD)
-    draw_box(win, oy, ox, bh, bw, G, curses.color_pair(WALL_PAIR))
-    if show_panel:
-        draw_panel(win, cl, oy, ox + bw + 1, bh, PANEL_W)
-    # trails
-    for (x, y), (cid, glyph) in cl.cells.items():
+    return {"small": False, "ox": (cols - total_w) // 2, "oy": 1, "bw": bw, "bh": bh,
+            "panel": show_panel}
+
+
+def cell_look(cl, x, y):
+    """Glyph and attribute for one arena cell."""
+    G = cl.G
+    hit = cl.cells.get((x, y))
+    if hit:
+        cid, glyph = hit
         cv = cl.cycles.get(cid)
         attr = curses.color_pair(cid)
         if cv and not cv.alive:
             attr |= curses.A_DIM
         elif glyph == G["head"]:
             attr |= curses.A_BOLD
-        safe_addstr(win, oy + 1 + y, ox + 1 + x, glyph, attr)
-    if cl.pickup:
-        px, py = cl.pickup
-        safe_addstr(win, oy + 1 + py, ox + 1 + px, G["pickup"],
-                    curses.color_pair(PICKUP_PAIR) | curses.A_BOLD)
-    # HUD
-    hud_y = oy + bh
+        return glyph, attr
+    if cl.pickup == (x, y):
+        return G["pickup"], curses.color_pair(PICKUP_PAIR) | curses.A_BOLD
+    return " ", 0
+
+
+def draw_header(win, cl, L):
+    G = cl.G
+    ox, bw = L["ox"], L["bw"]
+    me = f"you are {COLOR_NAMES[cl.slot]}" if cl.slot in cl.cycles else "spectating"
+    title = f" LIGHT CYCLES {G['sep']} first to {cl.target} {G['sep']} {me}"
+    safe_addstr(win, 0, ox, title.ljust(bw), curses.color_pair(TITLE_PAIR) | curses.A_BOLD)
+    if cl.flash and time.monotonic() < cl.flash[1]:
+        text = cl.flash[0][: max(0, bw - 46)]
+        safe_addstr(win, 0, ox + bw - len(text) - 1, text, curses.A_BOLD)
+
+
+def draw_hud(win, cl, L):
+    G = cl.G
+    ox, bw = L["ox"], L["bw"]
+    hud_y = L["oy"] + L["bh"]
+    safe_addstr(win, hud_y, ox, " " * bw)
     x = ox
     full, empty = G["bar"]
     for cid in sorted(cl.cycles):
@@ -723,10 +766,13 @@ def draw_game(win, cl):
             attr |= curses.A_UNDERLINE
         safe_addstr(win, hud_y, x, text, attr)
         x += len(text) + 1
-    if not show_panel:
+    if not L["panel"]:
         safe_addstr(win, hud_y, ox + bw - 7, "[i]nfo", curses.A_DIM)
-    # overlays
-    mid_y = oy + 1 + cl.h // 2
+
+
+def draw_overlays(win, cl, L):
+    ox, bw = L["ox"], L["bw"]
+    mid_y = L["oy"] + 1 + cl.h // 2
     if cl.countdown:
         center(win, mid_y, f"  {cl.countdown}  ", curses.A_BOLD | curses.A_REVERSE, ox, bw)
         if cl.slot in cl.cycles:
@@ -738,6 +784,49 @@ def draw_game(win, cl):
         if color:
             attr |= curses.color_pair(color)
         center(win, mid_y, f"  {text}  ", attr, ox, bw)
+
+
+def draw_game_full(win, cl):
+    """Redraw everything. Used when the round starts, the layout changes,
+    or an overlay disappears."""
+    win.erase()
+    L = cl.layout = game_layout(win, cl)
+    if L["small"]:
+        rows = L["rows"]
+        center(win, rows // 2 - 1, "Terminal too small!", curses.A_BOLD)
+        center(win, rows // 2, f"Need {L['bw']}x{L['need_r']}, have {L['cols']}x{rows}.")
+        center(win, rows // 2 + 1, "Press i for the info screen.", curses.A_DIM)
+        return
+    ox, oy = L["ox"], L["oy"]
+    draw_header(win, cl, L)
+    draw_box(win, oy, ox, L["bh"], L["bw"], cl.G, curses.color_pair(WALL_PAIR))
+    if L["panel"]:
+        draw_panel(win, cl, oy, ox + L["bw"] + 1, L["bh"], PANEL_W)
+    for (x, y) in cl.cells:
+        glyph, attr = cell_look(cl, x, y)
+        safe_addstr(win, oy + 1 + y, ox + 1 + x, glyph, attr)
+    if cl.pickup:
+        glyph, attr = cell_look(cl, *cl.pickup)
+        safe_addstr(win, oy + 1 + cl.pickup[1], ox + 1 + cl.pickup[0], glyph, attr)
+    draw_hud(win, cl, L)
+    draw_overlays(win, cl, L)
+
+
+def draw_game_update(win, cl, with_panel):
+    """Redraw only what changed since the last frame: a handful of arena
+    cells per tick, the header and HUD lines, and (when due) the panel."""
+    L = cl.layout
+    if L is None or L["small"]:
+        return
+    ox, oy = L["ox"], L["oy"]
+    for (x, y) in cl.dirty_cells:
+        glyph, attr = cell_look(cl, x, y)
+        safe_addstr(win, oy + 1 + y, ox + 1 + x, glyph, attr)
+    draw_header(win, cl, L)
+    draw_hud(win, cl, L)
+    if with_panel and L["panel"]:
+        draw_panel(win, cl, oy, ox + L["bw"] + 1, L["bh"], PANEL_W)
+    draw_overlays(win, cl, L)
 
 
 def init_colors():
@@ -764,7 +853,7 @@ def run_ui(stdscr, cl):
     init_colors()
     rows, cols = stdscr.getmaxyx()
     cl.start((cols, rows))
-    last_draw = 0.0
+    last_panel = 0.0
     next_second = time.monotonic()
     while cl.quit_reason is None:
         # drain network
@@ -781,10 +870,9 @@ def run_ui(stdscr, cl):
             if key == curses.KEY_RESIZE:
                 rows, cols = stdscr.getmaxyx()
                 cl.net.send({"t": "term", "cols": cols, "rows": rows})
-                cl.dirty = True
+                cl.full = True
                 continue
             cl.on_key(key)
-            cl.dirty = True
         now = time.monotonic()
         if now >= next_second:
             next_second = now + 1.0
@@ -795,20 +883,38 @@ def run_ui(stdscr, cl):
             cl.dirty = True
         if cl.banner and now >= cl.banner[1]:
             cl.banner = None
-            cl.dirty = True
-        # the packet view changes constantly; redraw it a few times a second
-        if VIEWS[cl.view] == "packets" and cl.frozen_log is None and now - last_draw > 0.25:
-            cl.dirty = True
-        if cl.dirty and now - last_draw >= 1 / 60:
-            if cl.info_full:
-                draw_full_info(stdscr, cl)
-            elif cl.mode == "game":
-                draw_game(stdscr, cl)
-            else:
-                draw_lobby(stdscr, cl)
+            cl.full = True
+        if cl.frozen_log is not None and VIEWS[cl.view] == "packets":
+            cl.panel_due = False     # frozen: nothing new to show
+        panel_ready = cl.panel_due and now - last_panel >= PANEL_INTERVAL
+        drew = False
+        if cl.info_full or cl.mode != "game":
+            # Lobby and full-screen info are simple screens: redraw them whole,
+            # but limit panel-only changes to PANEL_INTERVAL.
+            if cl.full or panel_ready:
+                if cl.info_full:
+                    draw_full_info(stdscr, cl)
+                else:
+                    draw_lobby(stdscr, cl)
+                drew = True
+                cl.layout = None
+                last_panel = now
+                cl.panel_due = False
+        elif cl.full:
+            draw_game_full(stdscr, cl)
+            drew = True
+            last_panel = now
+            cl.panel_due = False
+        elif cl.dirty or cl.dirty_cells or panel_ready:
+            draw_game_update(stdscr, cl, panel_ready)
+            drew = True
+            if panel_ready:
+                last_panel = now
+                cl.panel_due = False
+        if drew:
             stdscr.refresh()
-            cl.dirty = False
-            last_draw = now
+            cl.full = cl.dirty = False
+            cl.dirty_cells.clear()
         time.sleep(0.005)
 
 

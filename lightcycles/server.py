@@ -7,6 +7,7 @@ ARP table), ping, and traffic counters. These go out once a second in a
 """
 
 import asyncio
+import os
 import socket
 import time
 
@@ -170,6 +171,7 @@ class GameServer:
         self.tick_hz = 0.0        # measured tick rate
         self._ticks_since_report = 0
         self.ready = None   # threading.Event set once listening (optional)
+        self.parent_pid = None  # exit when this process goes away (host mode)
 
     # --- messaging ----------------------------------------------------
     def broadcast(self, msg):
@@ -552,12 +554,22 @@ class GameServer:
             await asyncio.sleep(1)
 
     # --- entry --------------------------------------------------------
+    async def watch_parent(self):
+        """In host mode, stop when the host's game process is gone (even if it
+        was killed without a chance to clean up)."""
+        while True:
+            await asyncio.sleep(1)
+            if os.getppid() != self.parent_pid:
+                os._exit(0)
+
     async def serve(self):
         server = await asyncio.start_server(self.handle, self.bind, self.port,
                                             reuse_address=True)
         if self.ready is not None:
             self.ready.set()
         asyncio.ensure_future(self.net_loop())
+        if self.parent_pid:
+            asyncio.ensure_future(self.watch_parent())
         if self.demo is not None:
             asyncio.ensure_future(self.demo_loop())
         async with server:

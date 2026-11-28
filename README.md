@@ -88,6 +88,7 @@ Things worth pointing out in class:
 * **Names vs. addresses.** Cloned Chromebooks often share one hostname, but every one has its own IP and MAC address.
 * **Layers.** The MAC address is the hardware address and only exists within the local network. A player who comes through a router shows "not on local subnet", because the host never learns their MAC.
 * **Small updates.** The server sends 20 small "tick" messages a second, containing only the cells that changed (about 4 KB/s), not the whole picture. Inputs are tiny, around 35 bytes each.
+* **Client and server.** Hosting starts two programs: the game you see, and a separate server process (try `ps aux | grep lightcycles`). The host's game reaches its own server over the network, through `127.0.0.1`, exactly the way everyone else's does.
 * **Latency.** Press a key and the turn only shows up after a round trip to the server. Compare the ping of a wired machine with one on Wi-Fi.
 
 ## Old Chromebooks / the Linux text console

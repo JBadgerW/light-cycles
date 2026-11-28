@@ -3,13 +3,19 @@
 import argparse
 import asyncio
 import getpass
+import os
 import secrets
+import select
+import subprocess
 import sys
-import threading
+import tempfile
 
 from . import protocol
 from .bots import DIFFICULTIES
 from .server import GameServer
+
+TOKEN_ENV = "LIGHTCYCLES_HOST_TOKEN"
+PARENT_ENV = "LIGHTCYCLES_PARENT_PID"
 
 
 def default_name():
@@ -84,12 +90,20 @@ def main(argv=None):
         p.error("--height must be between 12 and 150")
 
     if args.headless or args.demo:
+        # When launched by `host`, these tell the server who the host is and
+        # which process to follow: it exits if that process goes away.
+        token = os.environ.get(TOKEN_ENV) or None
+        parent = int(os.environ.get(PARENT_ENV, "0")) or None
         server = GameServer(port=args.port, width=args.width, height=args.height,
-                            demo=args.demo, target=args.rounds,
+                            demo=args.demo, target=args.rounds, host_token=token,
                             vanish=not args.keep_trails, pickups=not args.no_pickup)
-        size = (f"{args.width or 'auto'}x{args.height or 'auto'}")
-        print(f"Light Cycles server on {server.ip}:{args.port} (arena {size}). "
-              f"Ctrl-C to stop.")
+        server.parent_pid = parent
+        if parent is not None:
+            server.ready = ReadySignal()
+        else:
+            size = (f"{args.width or 'auto'}x{args.height or 'auto'}")
+            print(f"Light Cycles server on {server.ip}:{args.port} (arena {size}). "
+                  f"Ctrl-C to stop.")
         try:
             asyncio.run(server.serve())
         except KeyboardInterrupt:
@@ -99,32 +113,72 @@ def main(argv=None):
             return 1
         return 0
 
+    # Host: run the server as a separate process, then play in this one.
+    # Keeping them apart means the host's screen drawing can never delay the
+    # game's ticks for everyone else (Python runs one thread at a time).
     token = secrets.token_hex(16)
-    server = GameServer(port=args.port, width=args.width, height=args.height,
-                        host_token=token, target=args.rounds,
-                        vanish=not args.keep_trails, pickups=not args.no_pickup)
-    server.ready = threading.Event()
-    errors = []
-
-    def run_server():
-        try:
-            asyncio.run(server.serve())
-        except Exception as e:  # report bind failures to the main thread
-            errors.append(e)
-            server.ready.set()
-
-    threading.Thread(target=run_server, daemon=True).start()
-    server.ready.wait(5)
-    if errors:
-        print(f"Could not start server on port {args.port}: {errors[0]}", file=sys.stderr)
+    server, err = start_server_process(args, token)
+    if server is None:
+        print(f"Could not start server on port {args.port}: {err}", file=sys.stderr)
         return 1
-
     from .client import play
-    reason = play("127.0.0.1", args.port, args.name, spectate=args.spectate, token=token,
-                  glyph_set=args.glyphs)
+    try:
+        reason = play("127.0.0.1", args.port, args.name, spectate=args.spectate,
+                      token=token, glyph_set=args.glyphs)
+    finally:
+        server.terminate()
+        try:
+            server.wait(3)
+        except subprocess.TimeoutExpired:
+            server.kill()
     if reason:
         print(reason)
     return 0
+
+
+def start_server_process(args, token):
+    """Start `host --headless` as a child process and wait until it listens.
+
+    Returns (Popen, None) on success or (None, error message).
+    """
+    cmd = [sys.executable, "-m", "lightcycles", "host", "--headless",
+           "--port", str(args.port), "--rounds", str(args.rounds)]
+    if args.width:
+        cmd += ["--width", str(args.width)]
+    if args.height:
+        cmd += ["--height", str(args.height)]
+    if args.keep_trails:
+        cmd.append("--keep-trails")
+    if args.no_pickup:
+        cmd.append("--no-pickup")
+    env = dict(os.environ)
+    pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env["PYTHONPATH"] = pkg_root + os.pathsep + env.get("PYTHONPATH", "")
+    env[TOKEN_ENV] = token
+    env[PARENT_ENV] = str(os.getpid())
+    errlog = tempfile.TemporaryFile(mode="w+")
+    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=errlog, text=True,
+                            start_new_session=True)   # Ctrl-C goes to us, not it
+    # The child prints READY once it is listening, or exits with an error.
+    # (Probing the port isn't enough: another game might already be on it.)
+    ready, _, _ = select.select([proc.stdout], [], [], 10)
+    line = proc.stdout.readline().strip() if ready else ""
+    if line == "READY":
+        return proc, None
+    proc.kill()
+    proc.wait()
+    errlog.seek(0)
+    lines = [l for l in errlog.read().strip().splitlines() if l.strip()]
+    msg = lines[-1] if lines else "server did not start in time"
+    return None, msg.replace("Could not start server: ", "")
+
+
+class ReadySignal:
+    """Stands in for threading.Event: tells the parent `host` we're listening."""
+
+    def set(self):
+        print("READY", flush=True)
 
 
 if __name__ == "__main__":
