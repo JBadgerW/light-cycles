@@ -81,7 +81,7 @@ class Slot:
 class GameServer:
     def __init__(self, port=protocol.DEFAULT_PORT, width=76, height=34,
                  host_token=None, demo=None, target=5, bind="0.0.0.0",
-                 vanish=False, pickups=True):
+                 vanish=True, pickups=True):
         self.port = port
         self.bind = bind
         self.w, self.h = width, height
