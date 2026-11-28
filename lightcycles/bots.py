@@ -1,0 +1,162 @@
+"""Bot policies. Each bot looks at a game.Round and steers one Cycle."""
+
+import random
+from collections import deque
+
+from .game import DIRS, OPPOSITE
+
+DIFFICULTIES = ("easy", "medium", "hard")
+
+
+def _candidates(rnd, c):
+    """Non-reversing directions with straight first: [(dir, nx, ny, safe)]."""
+    order = [c.dir] + [d for d in DIRS if d not in (c.dir, OPPOSITE[c.dir])]
+    out = []
+    for d in order:
+        dx, dy = DIRS[d]
+        nx, ny = c.x + dx, c.y + dy
+        out.append((d, nx, ny, rnd.free(nx, ny)))
+    return out
+
+
+def _head_risk(rnd, c, x, y):
+    """True if another live head could also move into (x, y) next."""
+    for o in rnd.cycles.values():
+        if o.id != c.id and o.alive and abs(o.x - x) + abs(o.y - y) == 1:
+            return True
+    return False
+
+
+def flood_area(rnd, sx, sy, cap):
+    """Count free cells reachable from (sx, sy), which is treated as filled."""
+    w, h, grid = rnd.w, rnd.h, rnd.grid
+    seen = {sy * w + sx}
+    q = deque([(sx, sy)])
+    n = 0
+    while q and n < cap:
+        x, y = q.popleft()
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < w and 0 <= ny < h:
+                i = ny * w + nx
+                if i not in seen and grid[i] == 0:
+                    seen.add(i)
+                    n += 1
+                    q.append((nx, ny))
+    return n
+
+
+class Bot:
+    def __init__(self, difficulty="medium", rng=None):
+        self.difficulty = difficulty if difficulty in DIFFICULTIES else "medium"
+        self.rng = rng or random.Random()
+
+    def act(self, rnd, c):
+        """Decide and apply direction/boost for cycle c (call before step)."""
+        if not c.alive:
+            return
+        d, boost = getattr(self, "_" + self.difficulty)(rnd, c)
+        c.set_direction(d)
+        if boost:
+            c.request_boost(rnd.tick, ticks=2)
+
+    # --- policies -----------------------------------------------------
+    def _easy(self, rnd, c):
+        cands = _candidates(rnd, c)
+        safe = [d for d, _, _, ok in cands if ok]
+        if not safe:
+            return c.dir, False
+        straight_ok = cands[0][3]
+        if straight_ok and self.rng.random() > 0.05:
+            return c.dir, False
+        return self.rng.choice(safe), False
+
+    def _medium(self, rnd, c):
+        best, best_score = c.dir, -1
+        for d, nx, ny, ok in _candidates(rnd, c):
+            if not ok:
+                continue
+            score = flood_area(rnd, nx, ny, 400)
+            if _head_risk(rnd, c, nx, ny):
+                score //= 4
+            score += self.rng.random() * 3   # break ties / avoid mirror play
+            if score > best_score:
+                best, best_score = d, score
+        return best, False
+
+    def _hard(self, rnd, c):
+        w = rnd.w
+        opponents = [o for o in rnd.cycles.values() if o.id != c.id and o.alive]
+        opp_dist = bfs_grid(rnd, [o.y * w + o.x for o in opponents])
+        best, best_score, best_area, best_sep = c.dir, None, 0, True
+        for d, nx, ny, ok in _candidates(rnd, c):
+            if not ok:
+                continue
+            my = bfs_grid(rnd, [ny * w + nx])
+            area = territory = 0
+            separated = True
+            for i, dd in enumerate(my):
+                if dd < 0:
+                    continue
+                area += 1
+                od = opp_dist[i]
+                if od >= 0:
+                    separated = False
+                    if dd + 1 < od:
+                        territory += 1
+                else:
+                    territory += 1
+            if separated:
+                # Alone in a region: fill it efficiently by hugging walls.
+                walls = sum(1 for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                            if not rnd.free(nx + dx, ny + dy))
+                score = area * 10 + walls * 3
+            else:
+                score = territory * 10 + area
+                if area < 40:
+                    score = area * 10   # don't enter a pocket to win territory
+                if _head_risk(rnd, c, nx, ny):
+                    score //= 6
+            score += self.rng.random() * 5
+            if best_score is None or score > best_score:
+                best, best_score, best_area, best_sep = d, score, area, separated
+        near = min((abs(o.x - c.x) + abs(o.y - c.y) for o in opponents), default=99)
+        boost = (not best_sep and c.boost > 40 and best_area > 150 and 3 < near < 12)
+        return best, boost
+
+
+def bfs_grid(rnd, starts):
+    """BFS over free cells from start indexes; returns list of distances (-1 = unreached).
+
+    Start cells themselves get distance 0 even though they are occupied.
+    """
+    w, h, grid = rnd.w, rnd.h, rnd.grid
+    n = w * h
+    dist = [-1] * n
+    frontier = []
+    for i in starts:
+        if 0 <= i < n and dist[i] < 0:
+            dist[i] = 0
+            frontier.append(i)
+    d = 0
+    while frontier:
+        d += 1
+        nxt = []
+        for i in frontier:
+            x = i % w
+            if x + 1 < w:
+                j = i + 1
+                if dist[j] < 0 and not grid[j]:
+                    dist[j] = d; nxt.append(j)
+            if x > 0:
+                j = i - 1
+                if dist[j] < 0 and not grid[j]:
+                    dist[j] = d; nxt.append(j)
+            j = i + w
+            if j < n and dist[j] < 0 and not grid[j]:
+                dist[j] = d; nxt.append(j)
+            j = i - w
+            if j >= 0 and dist[j] < 0 and not grid[j]:
+                dist[j] = d; nxt.append(j)
+        frontier = nxt
+    return dist

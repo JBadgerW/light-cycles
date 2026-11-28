@@ -1,0 +1,97 @@
+import unittest
+
+from lightcycles.game import (BOOST_DRAIN, BOOST_MAX, NORMAL_PERIOD, Round,
+                              start_positions)
+
+
+def run_ticks(rnd, n):
+    out = []
+    for _ in range(n):
+        out.append(rnd.step())
+    return out
+
+
+class GameTests(unittest.TestCase):
+    def test_normal_speed_moves_every_other_tick(self):
+        r = Round(40, 20, [(1, "a"), (2, "b")])
+        c = r.cycles[1]
+        x0 = c.x
+        run_ticks(r, NORMAL_PERIOD * 3)
+        self.assertEqual(c.x, x0 + 3)
+        self.assertEqual(len(c.trail), 4)
+
+    def test_reverse_is_ignored_and_turns_queue(self):
+        r = Round(40, 20, [(1, "a"), (2, "b")])
+        c = r.cycles[1]  # heading R
+        c.queue_turn("L")
+        self.assertEqual(c.queue, [])
+        c.queue_turn("D")
+        c.queue_turn("L")   # U-turn via two queued turns is fine
+        c.queue_turn("U")   # queue full
+        self.assertEqual(c.queue, ["D", "L"])
+
+    def test_wall_collision(self):
+        r = Round(20, 12, [(1, "a"), (2, "b")])
+        c = r.cycles[1]
+        c.queue_turn("U")
+        for _ in range(100):
+            r.step()
+            if not c.alive:
+                break
+        self.assertFalse(c.alive)
+        self.assertEqual(c.y, 0)
+        self.assertTrue(r.over)
+        self.assertEqual(r.winner(), 2)
+
+    def test_head_on_both_die(self):
+        r = Round(40, 20, [(1, "a"), (2, "b")])
+        a, b = r.cycles[1], r.cycles[2]
+        # place them facing each other with one gap cell between
+        for c in (a, b):
+            r.grid[c.y * r.w + c.x] = 0
+        a.x, a.y, a.dir = 10, 10, "R"
+        b.x, b.y, b.dir = 12, 10, "L"
+        r.grid[10 * r.w + 10] = 1
+        r.grid[10 * r.w + 12] = 2
+        moves, deaths = run_ticks(r, 2)[-1]
+        self.assertEqual(sorted(deaths), [1, 2])
+        self.assertTrue(r.over)
+        self.assertIsNone(r.winner())
+
+    def test_trail_collision(self):
+        r = Round(40, 20, [(1, "a"), (2, "b")])
+        a = r.cycles[1]
+        # build a wall of player 2's trail right in front of a
+        r.grid[a.y * r.w + a.x + 1] = 2
+        _, deaths = run_ticks(r, 2)[-1]
+        self.assertEqual(deaths, [1])
+
+    def test_boost_moves_every_tick_and_drains(self):
+        r = Round(60, 20, [(1, "a"), (2, "b")])
+        c = r.cycles[1]
+        x0 = c.x
+        c.request_boost(r.tick, ticks=5)
+        run_ticks(r, 5)
+        self.assertEqual(c.x, x0 + 5)
+        self.assertAlmostEqual(c.boost, BOOST_MAX - 5 * BOOST_DRAIN)
+        run_ticks(r, 2)
+        self.assertFalse(c.boosting)
+        self.assertGreater(c.boost, BOOST_MAX - 5 * BOOST_DRAIN)
+
+    def test_kill_reported_on_next_tick(self):
+        r = Round(40, 20, [(1, "a"), (2, "b"), (3, "c")])
+        r.kill(3)
+        _, deaths = r.step()
+        self.assertIn(3, deaths)
+        _, deaths = r.step()
+        self.assertNotIn(3, deaths)
+
+    def test_start_positions_in_bounds_and_distinct(self):
+        pts = start_positions(76, 34)
+        self.assertEqual(len({(x, y) for x, y, _ in pts}), 4)
+        for x, y, _ in pts:
+            self.assertTrue(0 <= x < 76 and 0 <= y < 34)
+
+
+if __name__ == "__main__":
+    unittest.main()
