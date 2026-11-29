@@ -79,10 +79,22 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tick["cleared"], [2])  # vanish is on by default
         # host steers (just to exercise the path) and waits for the match end
         await send(w1, {"t": "input", "dir": "D"})
-        end = await read_until(r1, lambda m: m["t"] == "match_end", timeout=120)
-        self.assertIn(end["winner"], (1, 3, 4))
+        round_ends = []
+        while True:
+            m = await read_until(r1, lambda m: m["t"] in ("round_end", "match_end"),
+                                 timeout=120)
+            if m["t"] == "match_end":
+                break
+            round_ends.append(m)
+        # alice crashed in round 1, so she can't have won it
+        self.assertNotEqual(round_ends[0]["winner"], 2)
         lob = await read_until(r1, lambda m: m["t"] == "lobby" and m["state"] == "lobby")
-        self.assertEqual(lob["slots"][1]["kind"], "empty")
+        if len(round_ends) == 1:
+            self.assertIn(m["winner"], (1, 3, 4))
+            self.assertEqual(lob["slots"][1]["kind"], "empty")
+        else:
+            # round 1 was a draw: alice's slot rode later rounds as a bot
+            self.assertEqual(lob["slots"][1]["kind"], "bot")
         w1.close()
 
     async def test_ping_term_and_net_report(self):
