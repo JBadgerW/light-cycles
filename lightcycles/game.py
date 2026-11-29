@@ -9,7 +9,6 @@ TICK_HZ = 20          # server ticks per second
 NORMAL_PERIOD = 2     # a normal cycle moves every Nth tick; boosting moves every tick
 BOOST_MAX = 100.0
 BOOST_DRAIN = 4.0     # per tick while boosting
-BOOST_REGEN = 0.5     # per tick while not boosting
 BOOST_HOLD_TICKS = 10  # one boost request keeps boosting this many ticks
 MAX_QUEUED_TURNS = 2
 
@@ -196,8 +195,6 @@ class Round:
             if boosting:
                 c.boost_ticks += 1
                 c.boost = max(0.0, c.boost - BOOST_DRAIN)
-            else:
-                c.boost = min(BOOST_MAX, c.boost + BOOST_REGEN)
             if boosting or t % NORMAL_PERIOD == 0:
                 if c.queue:
                     c.dir = c.queue.pop(0)

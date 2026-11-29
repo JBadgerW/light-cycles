@@ -757,9 +757,12 @@ def draw_hud(win, cl, L):
     for cid in sorted(cl.cycles):
         cv = cl.cycles[cid]
         bar_len = 5
-        filled = int(round(bar_len * cv.boost / BOOST_MAX))
-        bar = full * filled + empty * (bar_len - filled)
-        status = G["dead"] if not cv.alive else (G["boosting"] if cv.boosting else " ")
+        if cv.alive:
+            filled = int(round(bar_len * cv.boost / BOOST_MAX))
+            bar = full * filled + empty * (bar_len - filled)
+            status = G["boosting"] if cv.boosting else " "
+        else:
+            bar, status = " " * bar_len, " "   # dead riders lose their meter entirely
         text = f"{cv.name[:7]:<7}{cl.scores.get(cid, 0):>2} {bar}{status}"
         attr = curses.color_pair(cid) | (curses.A_DIM if not cv.alive else curses.A_BOLD)
         if cid == cl.slot:

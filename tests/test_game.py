@@ -77,7 +77,8 @@ class GameTests(unittest.TestCase):
         self.assertAlmostEqual(c.boost, BOOST_MAX - 5 * BOOST_DRAIN)
         run_ticks(r, 2)
         self.assertFalse(c.boosting)
-        self.assertGreater(c.boost, BOOST_MAX - 5 * BOOST_DRAIN)
+        # no passive regen: only a pickup refills the meter
+        self.assertAlmostEqual(c.boost, BOOST_MAX - 5 * BOOST_DRAIN)
 
     def test_kill_reported_on_next_tick(self):
         r = Round(40, 20, [(1, "a"), (2, "b"), (3, "c")])

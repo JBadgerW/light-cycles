@@ -66,7 +66,7 @@ Up to 4 people can ride. Extra connections, or anyone using `--spectate`, watch 
 | `f` / `z`          | Packets view: change filter / freeze the feed      |
 | `q`                | Quit                                               |
 
-There is one boost pickup (◆) somewhere in the arena at any time. Ride over it to refill your boost meter. A new one appears in a random spot 2 seconds after it's grabbed. Medium and hard bots go after it when they're low on boost.
+There is one boost pickup (◆) somewhere in the arena at any time. Your boost meter does not recharge on its own: ride over a pickup to refill it to full. A new one appears in a random spot 2 seconds after it's grabbed. Medium and hard bots go after it when they're low on boost.
 
 With **vanishing trails** (the default), a rider's trail disappears the moment they crash, which opens up the arena for everyone still alive.
 
