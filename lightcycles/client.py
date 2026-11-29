@@ -591,13 +591,13 @@ def stats_lines(cl, width):
     if not cl.stats:
         return [("Stats appear once a round starts.", curses.A_DIM)]
     out = [("THIS ROUND", B),
-           (f" {'rider':<7}{'dist':>5}{'turns':>6}{'boost':>6}{'pick':>5}{'time':>6}", curses.A_DIM)]
+           (f" {'rider':<10}{'dist':>5}{'turns':>6}{'boost':>6}{'pick':>5}{'time':>6}", curses.A_DIM)]
     for k in sorted(cl.stats, key=int):
         st = cl.stats[k]
         cid = int(k)
         cv = cl.cycles.get(cid)
         name = cv.name if cv else k
-        out.append((f" {name[:7]:<7}{st['dist']:>5}{st['turns']:>6}{st['boost_s']:>5.1f}s"
+        out.append((f" {name[:10]:<10}{st['dist']:>5}{st['turns']:>6}{st['boost_s']:>5.1f}s"
                     f"{st['pickups']:>5}{st['time_s']:>5.0f}s", slot_attr(cid) | B))
         status = cl.describe_cause(st["cause"]) if st["cause"] else "still riding"
         out.append((f"   {status}", slot_attr(cid)))
@@ -747,6 +747,20 @@ def draw_header(win, cl, L):
         safe_addstr(win, 0, ox + bw - len(text) - 1, text, curses.A_BOLD)
 
 
+HUD_NAME_MAX = 10   # fits every bot name ("Andromache")
+HUD_NAME_MIN = 5
+HUD_ENTRY_EXTRA = 10  # score (2) + space + boost bar (5) + status + gap
+
+
+def hud_name_width(names, avail):
+    """Name column width: as long as the longest name, if the row has room."""
+    if not names:
+        return HUD_NAME_MIN
+    fit = avail // len(names) - HUD_ENTRY_EXTRA
+    want = min(HUD_NAME_MAX, max(len(n) for n in names))
+    return max(HUD_NAME_MIN, min(want, fit))
+
+
 def draw_hud(win, cl, L):
     G = cl.G
     ox, bw = L["ox"], L["bw"]
@@ -754,6 +768,8 @@ def draw_hud(win, cl, L):
     safe_addstr(win, hud_y, ox, " " * bw)
     x = ox
     full, empty = G["bar"]
+    avail = bw if L["panel"] else bw - 8   # leave room for "[i]nfo"
+    nw = hud_name_width([cv.name for cv in cl.cycles.values()], avail)
     for cid in sorted(cl.cycles):
         cv = cl.cycles[cid]
         bar_len = 5
@@ -763,7 +779,7 @@ def draw_hud(win, cl, L):
             status = G["boosting"] if cv.boosting else " "
         else:
             bar, status = " " * bar_len, " "   # dead riders lose their meter entirely
-        text = f"{cv.name[:7]:<7}{cl.scores.get(cid, 0):>2} {bar}{status}"
+        text = f"{cv.name[:nw]:<{nw}}{cl.scores.get(cid, 0):>2} {bar}{status}"
         attr = curses.color_pair(cid) | (curses.A_DIM if not cv.alive else curses.A_BOLD)
         if cid == cl.slot:
             attr |= curses.A_UNDERLINE

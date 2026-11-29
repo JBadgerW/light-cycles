@@ -8,6 +8,34 @@ from .game import DIRS, OPPOSITE
 
 DIFFICULTIES = ("easy", "medium", "hard")
 
+# Bot names: characters from the Iliad, spelled as in Richmond Lattimore's
+# translation (Achilleus, Hektor, Aias, Patroklos, ...).
+ILIAD_NAMES = (
+    # Achaians
+    "Achilleus", "Agamemnon", "Menelaos", "Odysseus", "Aias", "Diomedes",
+    "Nestor", "Patroklos",
+    # Trojans
+    "Hektor", "Priam", "Paris", "Helen", "Andromache", "Hekabe", "Aineias",
+    "Sarpedon",
+    # Gods
+    "Zeus", "Hera", "Athene", "Apollo", "Aphrodite", "Ares", "Poseidon",
+    "Thetis",
+)
+
+
+def pick_name(taken):
+    """A random Iliad name not in `taken` (compared case-insensitively)."""
+    taken = {t.strip().casefold() for t in taken}
+    free = [n for n in ILIAD_NAMES if n.casefold() not in taken]
+    if free:
+        return random.choice(free)
+    # Every name is in use (not possible with 4 slots, but be safe).
+    base = random.choice(ILIAD_NAMES)
+    i = 2
+    while f"{base}{i}".casefold() in taken:
+        i += 1
+    return f"{base}{i}"
+
 # A hard bot that takes longer than this per move searches less deeply from
 # then on, so slow machines (old Chromebooks) keep a steady 20 Hz tick.
 THINK_BUDGET_S = 0.008

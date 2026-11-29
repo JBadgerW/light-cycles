@@ -12,7 +12,7 @@ import socket
 import time
 
 from . import protocol
-from .bots import Bot, DIFFICULTIES
+from .bots import Bot, DIFFICULTIES, pick_name
 from .game import NUM_SLOTS, Round, TICK_HZ
 
 COUNTDOWN_SECS = 3
@@ -120,6 +120,7 @@ class Slot:
         self.conn = None
         self.difficulty = "medium"
         self.bot = None
+        self.bot_name = ""
         self.left = False     # human disconnected mid-match
 
     @property
@@ -127,11 +128,12 @@ class Slot:
         if self.kind == "human":
             return self.conn.name if self.conn else "(left)"
         if self.kind == "bot":
-            return {"easy": "EasyBot", "medium": "MedBot", "hard": "HardBot"}[self.difficulty]
+            return self.bot_name
         return ""
 
-    def make_bot(self, difficulty):
+    def make_bot(self, difficulty, name):
         self.kind = "bot"
+        self.bot_name = name
         self.conn = None
         self.left = False
         self.difficulty = difficulty
@@ -255,6 +257,27 @@ class GameServer:
                 self.broadcast(self.net_msg())
 
     # --- slots --------------------------------------------------------
+    def names_in_use(self, exclude=None):
+        """Every connected player's name plus every other bot's name."""
+        names = [c.name for c in self.conns]
+        names += [s.bot_name for s in self.slots
+                  if s.kind == "bot" and s is not exclude]
+        return names
+
+    def make_bot(self, slot, difficulty):
+        """Put a bot in `slot`. A bot changing difficulty keeps its name."""
+        name = slot.bot_name if slot.kind == "bot" else ""
+        if not name or name.casefold() in {
+                n.casefold() for n in self.names_in_use(exclude=slot)}:
+            name = pick_name(self.names_in_use(exclude=slot))
+        slot.make_bot(difficulty, name)
+
+    def rename_clashing_bots(self, conn):
+        """A newly connected player keeps their name; a bot using it is renamed."""
+        for s in self.slots:
+            if s.kind == "bot" and s.bot_name.casefold() == conn.name.casefold():
+                s.bot_name = pick_name(self.names_in_use(exclude=s))
+
     def assign_slot(self, conn):
         if not conn.wants_play or conn.slot is not None:
             return
@@ -310,6 +333,7 @@ class GameServer:
             conn.system = str(hello.get("system") or "")[:40]
             self.set_term(conn, hello.get("term"))
             self.conns.append(conn)
+            self.rename_clashing_bots(conn)
             if self.host_token and hello.get("token") == self.host_token:
                 self.host = conn
             self.assign_slot(conn)
@@ -403,18 +427,18 @@ class GameServer:
             diff = msg.get("difficulty", "medium")
             for s in self.slots:
                 if s.kind == "empty":
-                    s.make_bot(diff if diff in DIFFICULTIES else "medium")
+                    self.make_bot(s, diff if diff in DIFFICULTIES else "medium")
         elif t == "cycle_slot":
             # empty -> easy -> medium -> hard -> empty (humans unaffected)
             sid = msg.get("slot")
             if isinstance(sid, int) and 1 <= sid <= NUM_SLOTS:
                 s = self.slots[sid - 1]
                 if s.kind == "empty":
-                    s.make_bot("easy")
+                    self.make_bot(s, "easy")
                 elif s.kind == "bot":
                     i = DIFFICULTIES.index(s.difficulty)
                     if i + 1 < len(DIFFICULTIES):
-                        s.make_bot(DIFFICULTIES[i + 1])
+                        self.make_bot(s, DIFFICULTIES[i + 1])
                     else:
                         s.clear()
         elif t == "toggle":
@@ -457,7 +481,7 @@ class GameServer:
                 # Humans who left between rounds are replaced by bots.
                 for s in self.slots:
                     if s.id in ids and s.kind == "human" and s.conn is None:
-                        s.make_bot("medium")
+                        self.make_bot(s, "medium")
                 if not any(s.kind == "human" for s in self.slots) and self.demo is None \
                         and not self.conns:
                     break
@@ -549,7 +573,7 @@ class GameServer:
             if self.state == "lobby":
                 for s in self.slots:
                     if s.kind == "empty":
-                        s.make_bot(self.demo)
+                        self.make_bot(s, self.demo)
                 self.try_start()
             await asyncio.sleep(1)
 
