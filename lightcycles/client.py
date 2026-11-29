@@ -37,6 +37,7 @@ VIEWS = ("network", "traffic", "packets", "stats")
 # this can't be read anyway, and every redraw of a scrolling feed rewrites
 # most of the panel, which is slow on the Linux text console.
 PANEL_INTERVAL = 0.25
+GGG_WINDOW = 1.5      # seconds in which the host types "ggg" to fast-forward bots
 PACKET_FILTERS = ("all", "no ticks", "sent only")
 NOISY = {"tick", "ping", "pong", "net"}
 
@@ -213,6 +214,8 @@ class Client:
         self.countdown = None
         self.pickup = None           # (x, y) of the boost pickup, if any
         self.flash = None            # (text, until) small header notice
+        self.speed = 1               # server tick multiplier ("ggg" fast-forward)
+        self.g_presses = []          # times of recent "g" presses (host only)
         self.banner = None           # (text, until_time, color_id)
         self.quit_reason = None
         # Drawing state. Most frames only touch the few cells that changed;
@@ -269,6 +272,7 @@ class Client:
         elif t in ("round_start", "snapshot"):
             self.load_round(msg)
             self.mode = "game"
+            self.speed = 1
             self.banner = None
             self.countdown = None
             self.stats = {}
@@ -281,6 +285,11 @@ class Client:
                 self.countdown = None
         elif t == "tick":
             self.apply_tick(msg)
+        elif t == "speed":
+            self.speed = msg.get("x", 1)
+            self.flash = (f"Go! Go! Go! Bots at {self.speed}x speed",
+                          time.monotonic() + 2.5)
+            self.dirty = True
         elif t == "net":
             self.netinfo = msg
             if "stats" in msg:
@@ -397,6 +406,26 @@ class Client:
     def is_host(self):
         return self.lobby is not None and self.lobby.get("host") == self.me
 
+    def only_bots_left(self):
+        """Every rider still alive is a bot (judged from the lobby's slot list)."""
+        if self.mode != "game" or not self.lobby:
+            return False
+        kinds = {s["id"]: s["kind"] for s in self.lobby.get("slots", [])}
+        alive = [cid for cid, cv in self.cycles.items() if cv.alive]
+        return bool(alive) and all(kinds.get(cid) == "bot" for cid in alive)
+
+    def can_fast_forward(self):
+        return self.is_host() and self.speed == 1 and self.only_bots_left()
+
+    def on_g(self):
+        """Three g's within GGG_WINDOW seconds asks the server to speed up."""
+        now = time.monotonic()
+        self.g_presses = [t for t in self.g_presses if now - t <= GGG_WINDOW] + [now]
+        if len(self.g_presses) >= 3:
+            self.g_presses = []
+            if self.can_fast_forward():
+                self.net.send({"t": "speedup"})
+
     def on_key(self, key):
         if key in (9, curses.KEY_BTAB, ord("i"), ord("I"), ord("f"), ord("F"),
                    ord("z"), ord("Z")):
@@ -421,6 +450,9 @@ class Client:
                 self.frozen_log = None if self.frozen_log is not None else self.net.log_snapshot()
                 return
         if self.mode == "game":
+            if key in (ord("g"), ord("G")):
+                self.on_g()
+                return
             if self.slot is None:
                 return
             if key in KEYMAP:
@@ -745,6 +777,12 @@ def draw_header(win, cl, L):
     if cl.flash and time.monotonic() < cl.flash[1]:
         text = cl.flash[0][: max(0, bw - 46)]
         safe_addstr(win, 0, ox + bw - len(text) - 1, text, curses.A_BOLD)
+    elif cl.can_fast_forward():
+        text = "[ggg] Go! Go! Go!"
+        if len(text) > bw - len(title) - 2:
+            text = "[ggg]"       # narrow arena: just the key hint
+        safe_addstr(win, 0, ox + bw - len(text) - 1, text,
+                    curses.color_pair(TITLE_PAIR) | curses.A_BOLD)
 
 
 HUD_NAME_MAX = 10   # fits every bot name ("Andromache")

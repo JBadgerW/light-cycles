@@ -106,5 +106,63 @@ class RenderTests(unittest.TestCase):
         self.play_and_compare(vanish=True, panel=True)
 
 
+class FastForwardTests(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(client.curses, "color_pair", lambda n: n << 8)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def make_client(self, host=True):
+        sent = []
+        net = FakeNet()
+        net.send = sent.append
+        cl = client.Client(net, "me", glyph_set="unicode")
+        cl.me = 7
+        rnd = Round(76, 16, [(i, f"r{i}") for i in range(1, 5)])
+        cl.handle({"t": "lobby", "state": "playing", "host": 7 if host else 8,
+                   "target": 5,
+                   "slots": [{"id": 1, "kind": "human"}, {"id": 2, "kind": "bot"},
+                             {"id": 3, "kind": "bot"}, {"id": 4, "kind": "bot"}]})
+        cl.handle({"t": "round_start", **rnd.snapshot(), "scores": {}, "target": 5})
+        return cl, sent
+
+    def ggg(self, cl):
+        for _ in range(3):
+            cl.on_key(ord("g"))
+
+    def header(self, cl):
+        win = FakeWin(20, 120)
+        client.draw_game_full(win, cl)
+        return win.text().splitlines()[0]
+
+    def test_ggg_needs_only_bots_alive(self):
+        cl, sent = self.make_client()
+        self.ggg(cl)
+        self.assertEqual(sent, [])
+        self.assertNotIn("ggg", self.header(cl))
+        cl.cycles[1].alive = False
+        self.assertIn("[ggg] Go! Go! Go!", self.header(cl))
+        self.ggg(cl)
+        self.assertEqual(sent, [{"t": "speedup"}])
+        cl.handle({"t": "speed", "x": 4})
+        self.assertIn("Bots at 4x", self.header(cl))
+        cl.flash = None
+        self.assertNotIn("ggg", self.header(cl))   # already sped up
+
+    def test_ggg_is_host_only(self):
+        cl, sent = self.make_client(host=False)
+        cl.cycles[1].alive = False
+        self.ggg(cl)
+        self.assertEqual(sent, [])
+        self.assertNotIn("ggg", self.header(cl))
+
+    def test_slow_g_presses_do_not_count(self):
+        cl, sent = self.make_client()
+        cl.cycles[1].alive = False
+        with mock.patch.object(client.time, "monotonic", side_effect=[0.0, 1.0, 2.0]):
+            self.ggg(cl)
+        self.assertEqual(sent, [])
+
+
 if __name__ == "__main__":
     unittest.main()

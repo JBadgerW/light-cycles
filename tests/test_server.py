@@ -110,6 +110,34 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(me["tx"][0], 100)
         w1.close()
 
+    async def test_ggg_fast_forwards_only_when_bots_are_left(self):
+        r1, w1, _ = await self.connect("host", token="tok")
+        r2, w2, _ = await self.connect("alice")
+        await send(w1, {"t": "fill_bots", "difficulty": "hard"})
+        await send(w1, {"t": "start"})
+        await read_until(r1, lambda m: m["t"] == "tick")
+        # humans still riding: ignored
+        await send(w1, {"t": "speedup"})
+        await read_until(r1, lambda m: m["t"] == "tick" and m["tick"] > 2)
+        self.assertEqual(self.server.speed, 1)
+        # both humans gone (alice leaves, host drives into a wall)
+        w2.close()
+        dead = set()
+        while not {1, 2} <= dead:
+            m = await read_until(r1, lambda m: m["t"] in ("tick", "round_end"))
+            self.assertEqual(m["t"], "tick", "round ended before bots were alone")
+            dead.update(m["deaths"])
+        self.assertTrue(self.server.only_bots_left())
+        await send(w1, {"t": "speedup"})
+        m = await read_until(r1, lambda m: m["t"] in ("speed", "round_end"))
+        self.assertEqual(m, {"t": "speed", "x": srv.FAST_FORWARD})
+        self.assertEqual(self.server.net_msg()["server"]["target_hz"],
+                         srv.TICK_HZ * srv.FAST_FORWARD)
+        # the next round starts at normal speed again
+        await read_until(r1, lambda m: m["t"] in ("round_start", "match_end"), timeout=120)
+        self.assertEqual(self.server.speed, 1)
+        w1.close()
+
     async def test_late_joiner_gets_snapshot(self):
         r1, w1, _ = await self.connect("host", token="tok")
         await send(w1, {"t": "fill_bots", "difficulty": "medium"})

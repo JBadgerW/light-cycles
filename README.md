@@ -64,6 +64,7 @@ Up to 4 people can ride. Extra connections, or anyone using `--spectate`, watch 
 | `Tab`              | Switch info view (network / traffic / packets / stats) |
 | `i`                | Full-screen info view (and back)                   |
 | `f` / `z`          | Packets view: change filter / freeze the feed      |
+| `ggg` (host)       | "Go! Go! Go!": once only bots are left riding, run the rest of the round at 4× speed |
 | `q`                | Quit                                               |
 
 There is one boost pickup (◆) somewhere in the arena at any time. Your boost meter does not recharge on its own: ride over a pickup to refill it to full. A new one appears in a random spot 2 seconds after it's grabbed. Medium and hard bots go after it when they're low on boost.

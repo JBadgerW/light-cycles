@@ -20,6 +20,7 @@ ROUND_END_PAUSE = 3.0
 MATCH_END_PAUSE = 6.0
 MAX_NAME = 16
 NET_REPORT_SECS = 1.0
+FAST_FORWARD = 4          # "ggg": tick rate multiplier once only bots are left
 
 # Auto-fit: the arena is sized to the smallest player's terminal.
 DEFAULT_W, DEFAULT_H = 76, 34     # used when no terminal sizes are known
@@ -171,6 +172,7 @@ class GameServer:
         self.started_at = time.monotonic()
         self.tick_ms = 0.0        # average compute time per tick
         self.tick_hz = 0.0        # measured tick rate
+        self.speed = 1            # FAST_FORWARD after the host's "ggg"
         self._ticks_since_report = 0
         self.ready = None   # threading.Event set once listening (optional)
         self.parent_pid = None  # exit when this process goes away (host mode)
@@ -234,7 +236,7 @@ class GameServer:
             "t": "net",
             "server": {"ip": self.ip, "port": self.port, "hostname": self.hostname,
                        "up_s": int(now - self.started_at),
-                       "tick_hz": round(self.tick_hz, 1), "target_hz": TICK_HZ,
+                       "tick_hz": round(self.tick_hz, 1), "target_hz": TICK_HZ * self.speed,
                        "tick_ms": round(self.tick_ms, 2)},
             "conns": conns,
         }
@@ -255,6 +257,13 @@ class GameServer:
                 c.update_rates(dt)
             if self.conns:
                 self.broadcast(self.net_msg())
+
+    def only_bots_left(self):
+        """True mid-round when every rider still alive is a bot."""
+        if self.state != "playing" or self.round is None or self.round.over:
+            return False
+        alive = [c for c in self.round.cycles.values() if c.alive]
+        return bool(alive) and all(self.slots[c.id - 1].bot is not None for c in alive)
 
     # --- slots --------------------------------------------------------
     def names_in_use(self, exclude=None):
@@ -421,6 +430,11 @@ class GameServer:
                 if c and c.alive:
                     c.request_boost(self.round.tick)
             return
+        if t == "speedup":
+            if conn is self.host and self.speed == 1 and self.only_bots_left():
+                self.speed = FAST_FORWARD
+                self.broadcast({"t": "speed", "x": self.speed})
+            return
         if conn is not self.host or self.state != "lobby":
             return
         if t == "fill_bots":
@@ -513,6 +527,7 @@ class GameServer:
         rnd = Round(self.w, self.h, [(sid, self.slots[sid - 1].name) for sid in ids],
                     vanish=self.vanish, pickups=self.pickups)
         self.round = rnd
+        self.speed = 1
         self.broadcast({"t": "round_start", **rnd.snapshot(),
                         "scores": self.score_list(), "target": self.target})
         for n in range(COUNTDOWN_SECS, 0, -1):
@@ -523,9 +538,9 @@ class GameServer:
                 rnd.kill(s.id)
         self.broadcast({"t": "countdown", "n": 0})
 
-        period = 1.0 / TICK_HZ
         next_t = time.monotonic()
         while not rnd.over:
+            period = 1.0 / (TICK_HZ * self.speed)
             t0 = time.perf_counter()
             for sid in ids:
                 s = self.slots[sid - 1]
@@ -560,6 +575,7 @@ class GameServer:
             else:
                 next_t = time.monotonic()
                 await asyncio.sleep(0)
+        self.speed = 1   # fast-forward lasts only for the rest of this round
         win = rnd.winner()
         if win is not None:
             self.scores[win] = self.scores.get(win, 0) + 1
