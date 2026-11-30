@@ -1,4 +1,4 @@
-"""The launcher: a full-screen menu shown when you run ./light-cycle.
+"""The launcher: a full-screen menu shown when you run ./lightcycles.
 
 It collects the same options as the command line (`host`, `join`, `check`,
 `bench`) and hands back the equivalent argument list, so the menu and the
@@ -415,7 +415,7 @@ class Menu:
         return out
 
     def command_line(self):
-        return "./light-cycle " + shlex.join(self.argv())
+        return "./lightcycles " + shlex.join(self.argv())
 
     def validate(self):
         """Error message for the first bad field (and focus it), or None."""
@@ -495,7 +495,7 @@ def draw(win, menu):
         center(win, rows // 2 - 1, "Make this window bigger for the menu", curses.A_BOLD)
         center(win, rows // 2, f"(it needs {max(cols, MIN_COLS)} x {max(rows, body)}, "
                                f"this is {cols} x {rows}).")
-        center(win, rows // 2 + 2, "Or use the command line: ./light-cycle --help", curses.A_DIM)
+        center(win, rows // 2 + 2, "Or use the command line: ./lightcycles --help", curses.A_DIM)
         return
     title = G["title"]
     if rows >= body + len(title) + 3:

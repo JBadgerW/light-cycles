@@ -4,9 +4,9 @@ import random
 import unittest
 from unittest import mock
 
-from lightcycles import client
-from lightcycles.bots import Bot
-from lightcycles.game import Round
+from src import client
+from src.bots import Bot
+from src.game import Round
 
 
 class FakeWin:

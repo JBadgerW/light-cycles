@@ -2,8 +2,8 @@ import random
 import time
 import unittest
 
-from lightcycles.bots import Bot, DIFFICULTIES, ILIAD_NAMES, pick_name
-from lightcycles.game import Round
+from src.bots import Bot, DIFFICULTIES, ILIAD_NAMES, pick_name
+from src.game import Round
 
 
 def play_bot_round(difficulties, w=76, h=34, seed=0, max_ticks=20000):
@@ -37,7 +37,7 @@ class BotTests(unittest.TestCase):
     def test_hard_beats_easy_usually(self):
         # Disable the think-time budget so the result doesn't depend on CPU load.
         from unittest import mock
-        from lightcycles import bots
+        from src import bots
         patcher = mock.patch.object(bots, "THINK_BUDGET_S", 1e9)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -49,7 +49,7 @@ class BotTests(unittest.TestCase):
 
     def test_budget_reduces_search_depth_when_slow(self):
         from unittest import mock
-        from lightcycles import bots
+        from src import bots
         r = Round(76, 34, [(1, "a"), (2, "b")])
         bot = Bot("hard")
         with mock.patch.object(bots, "THINK_BUDGET_S", 0.0):
@@ -85,7 +85,7 @@ class BotNameTests(unittest.TestCase):
         self.assertNotIn(name, ILIAD_NAMES)
 
     def test_hud_fits_full_bot_names_on_default_arena(self):
-        from lightcycles.client import hud_name_width
+        from src.client import hud_name_width
         longest = max(ILIAD_NAMES, key=len)
         names = [longest, "Hektor", "Zeus", "Helen"]
         # default arena (76 wide + border) with the side panel showing
@@ -95,7 +95,7 @@ class BotNameTests(unittest.TestCase):
 
 class ServerBotNameTests(unittest.TestCase):
     def test_bots_avoid_player_and_each_other(self):
-        from lightcycles.server import GameServer
+        from src.server import GameServer
 
         class FakeConn:
             def __init__(self, name):
@@ -113,7 +113,7 @@ class ServerBotNameTests(unittest.TestCase):
             self.assertNotIn("achilleus", names)
 
     def test_bot_keeps_name_when_difficulty_changes(self):
-        from lightcycles.server import GameServer
+        from src.server import GameServer
         srv = GameServer()
         s = srv.slots[0]
         srv.make_bot(s, "easy")
@@ -123,7 +123,7 @@ class ServerBotNameTests(unittest.TestCase):
         self.assertEqual(s.difficulty, "hard")
 
     def test_joining_player_takes_name_from_bot(self):
-        from lightcycles.server import GameServer
+        from src.server import GameServer
 
         class FakeConn:
             def __init__(self, name):

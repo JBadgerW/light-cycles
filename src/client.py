@@ -688,7 +688,7 @@ def draw_lobby(win, cl):
         center(win, row, "A match is in progress - you'll join the next one.",
                curses.A_DIM, 0, lw)
     row += 2
-    center(win, row, f"Join this game:  python3 -m lightcycles join {lob['ip']}"
+    center(win, row, f"Join this game:  ./lightcycles join {lob['ip']}"
            + ("" if lob["port"] == protocol.DEFAULT_PORT else f" --port {lob['port']}"),
            curses.A_BOLD, 0, lw)
     row += 2

@@ -1,5 +1,5 @@
-"""Entry point: `./light-cycle` (or `python3 -m lightcycles`) with no arguments
-opens the launcher menu; `./light-cycle host|join ...` runs a command directly."""
+"""Entry point, run by the ./lightcycles script. With no arguments it opens the
+launcher menu; `./lightcycles host|join ...` runs a command directly."""
 
 import argparse
 import asyncio
@@ -17,6 +17,8 @@ from .server import GameServer
 
 TOKEN_ENV = "LIGHTCYCLES_HOST_TOKEN"
 PARENT_ENV = "LIGHTCYCLES_PARENT_PID"
+START_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "lightcycles")
 
 
 def default_name():
@@ -48,7 +50,7 @@ def launcher():
             return 0
         ui.save_settings(menu)
         if argv[0] in ("check", "bench") or "--headless" in argv or "--demo" in argv:
-            print(f"$ lightcycles {' '.join(argv)}\n", flush=True)
+            print(f"$ ./lightcycles {' '.join(argv)}\n", flush=True)
         try:
             code, message = run(argv)
         except KeyboardInterrupt:
@@ -63,7 +65,7 @@ def launcher():
 
 def run(argv):
     """Run one command line. Returns (exit code, message to show or None)."""
-    p = argparse.ArgumentParser(prog="light-cycle",
+    p = argparse.ArgumentParser(prog="lightcycles",
                                 description="4-player LAN light-cycle game for the terminal. "
                                             "Run with no arguments for the menu.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -173,7 +175,9 @@ def start_server_process(args, token):
 
     Returns (Popen, None) on success or (None, error message).
     """
-    cmd = [sys.executable, "-m", "lightcycles", "host", "--headless",
+    # Started through the ./lightcycles script, so `ps aux | grep lightcycles`
+    # shows it running next to the game.
+    cmd = [sys.executable, START_SCRIPT, "host", "--headless",
            "--port", str(args.port), "--rounds", str(args.rounds)]
     if args.width:
         cmd += ["--width", str(args.width)]
@@ -184,8 +188,6 @@ def start_server_process(args, token):
     if args.no_pickup:
         cmd.append("--no-pickup")
     env = dict(os.environ)
-    pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env["PYTHONPATH"] = pkg_root + os.pathsep + env.get("PYTHONPATH", "")
     env[TOKEN_ENV] = token
     env[PARENT_ENV] = str(os.getpid())
     errlog = tempfile.TemporaryFile(mode="w+")

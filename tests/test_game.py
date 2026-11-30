@@ -1,6 +1,6 @@
 import unittest
 
-from lightcycles.game import (BOOST_DRAIN, BOOST_MAX, NORMAL_PERIOD,
+from src.game import (BOOST_DRAIN, BOOST_MAX, NORMAL_PERIOD,
                               PICKUP_FIRST_TICK, PICKUP_RESPAWN, Round,
                               start_positions)
 

@@ -2,8 +2,8 @@ import asyncio
 import json
 import unittest
 
-from lightcycles import server as srv
-from lightcycles.server import GameServer
+from src import server as srv
+from src.server import GameServer
 
 
 async def read_until(reader, pred, timeout=30):

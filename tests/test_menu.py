@@ -4,7 +4,7 @@ import curses
 import unittest
 from unittest import mock
 
-from lightcycles import menu as ui
+from src import menu as ui
 from tests.test_render import FakeWin
 
 
@@ -132,7 +132,7 @@ class MenuTests(unittest.TestCase):
 
     def test_command_line_preview_quotes_names(self):
         m = self.make(ip="10.0.0.5", name="Mr Watson")
-        self.assertEqual(m.command_line(), "./light-cycle join 10.0.0.5 --name 'Mr Watson'")
+        self.assertEqual(m.command_line(), "./lightcycles join 10.0.0.5 --name 'Mr Watson'")
 
     def test_escape_quits(self):
         self.assertEqual(self.make().on_key(27), "quit")

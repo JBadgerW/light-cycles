@@ -2,9 +2,9 @@ import os
 import unittest
 from unittest import mock
 
-from lightcycles import glyphs
-from lightcycles.client import trail_glyph
-from lightcycles.server import MAX_H, MAX_W, MIN_H, MIN_W, arena_for, arp_table
+from src import glyphs
+from src.client import trail_glyph
+from src.server import MAX_H, MAX_W, MIN_H, MIN_W, arena_for, arp_table
 
 
 class ArenaFitTests(unittest.TestCase):

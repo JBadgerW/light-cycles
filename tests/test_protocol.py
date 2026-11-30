@@ -1,6 +1,6 @@
 import unittest
 
-from lightcycles.protocol import LineBuffer, decode, encode
+from src.protocol import LineBuffer, decode, encode
 
 
 class ProtocolTests(unittest.TestCase):

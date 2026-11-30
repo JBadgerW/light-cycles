@@ -13,7 +13,7 @@ With git:
 ```
 git clone https://github.com/JBadgerW/light-cycles.git
 cd light-cycles
-python3 -m lightcycles check
+./lightcycles check
 ```
 
 Without git (e.g. a minimal Debian install):
@@ -22,7 +22,7 @@ Without git (e.g. a minimal Debian install):
 wget https://github.com/JBadgerW/light-cycles/archive/refs/heads/main.tar.gz
 tar xzf main.tar.gz
 cd light-cycles-main
-python3 -m lightcycles check
+./lightcycles check
 ```
 
 Run every command from inside that folder. `check` confirms the terminal and network are ready (see [Old Chromebooks](#old-chromebooks--the-linux-text-console) below).
@@ -32,23 +32,23 @@ Run every command from inside that folder. `check` confirms the terminal and net
 From inside the game's folder, type:
 
 ```
-./light-cycle
+./lightcycles
 ```
 
-(The `./` means "the program in this folder". `python3 -m lightcycles` does the same thing.)
+(The `./` means "the program in this folder".)
 
 A menu opens. Pick **Host a game** on one machine, and **Join a game** on the others, then type the host's IP address into the four boxes. The host's menu and lobby both show that address. The first three parts are usually already filled in with your own network's, so you often only need to type the last one. `↑`/`↓` moves between fields, `←`/`→` changes a setting, `Enter` starts, and `Esc` quits. The menu remembers your choices for next time, and you come back to it when a game ends. Under the form, "Same as:" shows the command line that would do the same thing.
 
 You can also skip the menu. On the host machine:
 
 ```
-python3 -m lightcycles host --name Jon
+./lightcycles host --name Jon
 ```
 
 The lobby shows the exact command other players should run, for example:
 
 ```
-python3 -m lightcycles join 192.168.1.20 --name Alice
+./lightcycles join 192.168.1.20 --name Alice
 ```
 
 Up to 4 people can ride. Extra connections, or anyone using `--spectate`, watch as spectators.
@@ -106,32 +106,50 @@ Things worth pointing out in class:
 
 On a terminal-only Debian install, players use the raw Linux console (`TERM=linux`). That console's font can't show every symbol, so the game switches to a console-safe character set automatically.
 
-1. **Run `python3 -m lightcycles check` on one of the machines first.** It shows the terminal size, colors, the arena that would fit, whether port 7777 is free, and three sample lines of characters. If the auto-detected line looks wrong (boxes, blanks or `?`), pass `--glyphs console` or `--glyphs ascii` to `host`/`join`.
+1. **Run `./lightcycles check` on one of the machines first.** It shows the terminal size, colors, the arena that would fit, whether port 7777 is free, and three sample lines of characters. If the auto-detected line looks wrong (boxes, blanks or `?`), pass `--glyphs console` or `--glyphs ascii` to `host`/`join`.
 2. **Screen size.** At 1366×768 with the standard 8×16 console font, the screen is about 170×48 characters. That fits the largest arena (110×40) plus the side panel. A bigger console font gives a smaller screen. The arena auto-fits to the smallest player's screen at the start of every round, and the lobby shows each player's screen size.
-3. **Speed.** Run `python3 -m lightcycles bench` on the host machine. It measures how long the bots take to think and says whether 4 hard bots will keep up. Hard bots also cut back their own search automatically when they run slow.
+3. **Speed.** Run `./lightcycles bench` on the host machine. It measures how long the bots take to think and says whether 4 hard bots will keep up. Hard bots also cut back their own search automatically when they run slow.
 4. **Network.** Before class, check that two machines can reach each other (e.g. `ping <other-ip>`). Some school Wi-Fi networks block devices from talking to each other ("client isolation"). If so, no LAN game can work on that network.
 
 ## Options
 
-Everything in the menu can also be given on the command line (`./light-cycle --help`):
+Everything in the menu can also be given on the command line (`./lightcycles --help`):
 
 ```
-./light-cycle                    # the menu
-python3 -m lightcycles host [--name N] [--port 7777] [--width W] [--height H]
-                            [--rounds 5] [--spectate] [--headless] [--demo easy|medium|hard]
-                            [--keep-trails] [--no-pickup] [--glyphs auto|unicode|console|ascii]
-python3 -m lightcycles join HOST [--name N] [--port 7777] [--spectate] [--glyphs ...]
-python3 -m lightcycles check     # terminal + network check for this machine
-python3 -m lightcycles bench     # how fast this machine runs the bots
+./lightcycles             # the menu
+./lightcycles host [--name N] [--port 7777] [--width W] [--height H]
+                    [--rounds 5] [--spectate] [--headless] [--demo easy|medium|hard]
+                    [--keep-trails] [--no-pickup] [--glyphs auto|unicode|console|ascii]
+./lightcycles join HOST [--name N] [--port 7777] [--spectate] [--glyphs ...]
+./lightcycles check       # terminal + network check for this machine
+./lightcycles bench       # how fast this machine runs the bots
 ```
 
 * The arena auto-fits to the smallest player's screen (30×14 up to 110×40), leaving room for the info panel when possible. `--width` and `--height` force a size instead.
 * `--headless` runs a dedicated server with no UI. The first player who joins becomes the lobby host.
-* `--demo hard` runs a headless server that loops bot-only matches forever. Watch with `join <ip> --spectate`.
+* `--demo hard` runs a headless server that loops bot-only matches forever. Watch with `./lightcycles join <ip> --spectate`.
 
 ## Network notes
 
 The game uses TCP port 7777 (change it with `--port`). If others can't connect, open the port on the host's firewall, for example `sudo ufw allow 7777/tcp`.
+
+## What's in the folder
+
+```
+lightcycles        the script you run: it starts the game in src/
+src/
+  __main__.py      reads the command line, or opens the menu when there is none
+  menu.py          the launcher menu
+  client.py        what each player sees: lobby, arena, info panel; sends key presses
+  server.py        runs the match for everyone: lobby, rounds, ticks, bots
+  game.py          the rules: movement, crashes, boost, pickups (no networking)
+  bots.py          how the bots steer
+  protocol.py      the JSON messages sent over the network
+  glyphs.py        the character sets for different terminals
+  tools.py         the check and bench commands
+tests/             automated tests (see below)
+docs/              the screenshot in this README
+```
 
 ## Tests
 
