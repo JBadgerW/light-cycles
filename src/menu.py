@@ -1,31 +1,32 @@
 """The launcher: a full-screen menu shown when you run ./lightcycles.
 
-It collects the same options as the command line (`host`, `join`, `check`,
-`bench`) and hands back the equivalent argument list, so the menu and the
-command line always behave identically. The last choices are remembered in
-~/.config/lightcycles/launcher.json.
+The main screen asks only for what everyone needs; typing "oo" opens an
+Options pop-up with everything else. The menu hands back the equivalent
+argument list, so it and the command line always behave identically. The
+last choices are remembered in ~/.config/lightcycles/launcher.json.
 """
 
 import curses
 import json
 import locale
 import os
-import shlex
+import time
 
-from . import glyphs, protocol
+from . import glyphs, names, protocol
 from .bots import DIFFICULTIES
 from .client import TITLE_PAIR, WALL_PAIR, center, draw_box, init_colors, safe_addstr
 
 ERROR_PAIR = 8
-MODES = ("join", "host", "check", "bench")
-MODE_LABELS = {"join": "Join a game", "host": "Host a game",
-               "check": "Check terminal", "bench": "Bot speed test"}
+MODES = ("join", "host")
+MODE_LABELS = {"join": "Join a game", "host": "Host a game"}
 ARENAS = (("auto", "Auto-fit to screens"), ("40x16", "Small (40 x 16)"),
           ("70x28", "Medium (70 x 28)"), ("110x40", "Large (110 x 40)"))
 LABEL_W = 22
 BOX_MAX_W = 74
 MIN_COLS = 60
-SHORT_LABELS = {"join": "Join", "host": "Host", "check": "Check", "bench": "Speed test"}
+OPTIONS_W = 60
+OPTIONS_LABEL_W = 16
+OO_WINDOW = 1.0         # seconds between the two o's of "oo"
 NAME_MAX = 16
 BACKSPACE = (curses.KEY_BACKSPACE, 127, 8)
 ENTER = (curses.KEY_ENTER, 10, 13)
@@ -254,9 +255,30 @@ class ChoiceField:
         return [(lt + " ", arrow), (self.options[self.index][1], "plain"), (" " + rt, arrow)]
 
 
+class NameField(ChoiceField):
+    """Pick a name from the Iliad list. Typing a letter jumps to the next name
+    that starts with it, so nobody has to step through all of them."""
+
+    def __init__(self, key, label, value=None, help=""):
+        options = [(n, n) for n in names.ILIAD_NAMES]
+        super().__init__(key, label, options, names.canonical(value) or names.pick_name([]),
+                         help=help)
+
+    def handle(self, key):
+        if isinstance(key, str) and key.isalpha():
+            n = len(self.options)
+            for step in range(1, n + 1):
+                i = (self.index + step) % n
+                if self.options[i][0].casefold().startswith(key.casefold()):
+                    self.index = i
+                    break
+            return True
+        return super().handle(key)
+
+
 class Tabs:
     label = ""
-    help = "Left/Right picks what to do."
+    help = "Left/Right switches between joining and hosting."
 
     def __init__(self, menu):
         self.menu = menu
@@ -274,11 +296,10 @@ class Tabs:
 
 
 class Button:
-    label = ""
-    help = "Press Enter to start."
+    """A row you press Enter on. `action` is None for the main Start button."""
 
-    def __init__(self, menu):
-        self.menu = menu
+    def __init__(self, label="", help="Press Enter to start.", action=None):
+        self.label, self.help, self.action = label, help, action
 
     def on_focus(self):
         pass
@@ -290,19 +311,33 @@ class Button:
 # --- the menu -----------------------------------------------------------------
 
 class Menu:
-    def __init__(self, saved=None, my_ip=None, default_name="player"):
+    def __init__(self, saved=None, my_ip=None, clock=time.monotonic):
         s = dict(saved or {})
         self.my_ip = my_ip
+        self.clock = clock
         self.mode = s.get("mode") if s.get("mode") in MODES else "join"
         self.message = None           # (text, is_error)
+        self.launch = None            # the argv chosen by the last "start"
+        self.options_open = False
+        self.back_to = None           # where focus returns when Options closes
+        self.last_o = None            # (time, focus, index) of a first "o"
         self.tabs = Tabs(self)
-        self.button = Button(self)
+        self.button = Button()
+        self.done = Button("Done", "Back to the main screen (Esc or oo works too).", "done")
+        self.tools = [
+            Button("Check terminal", "Shows the terminal size, colors and characters, and "
+                   "whether the port is free.", "check"),
+            Button("Bot speed test", "Times the bots on this machine for about 10 seconds.",
+                   "bench"),
+        ]
+        self.demo_button = Button("Start bot demo server", "Bots play match after match, "
+                                  "forever. Join it as a spectator to watch.", "demo")
         guess = ""
         if my_ip and not my_ip.startswith("127."):
             guess = my_ip.rsplit(".", 1)[0] + "."      # same network, last part blank
         self.f = {
-            "name": TextField("name", "Your name", s.get("name") or default_name,
-                              help="Shown on the scoreboard (up to 16 characters)."),
+            "name": NameField("name", "Your name", s.get("name"),
+                              help="Riders are named from the Iliad. Type a letter to jump to it."),
             "ip": IPField("ip", "Host's IP address", s.get("ip") or guess,
                           help="Digits move on by themselves; . or Right skips ahead, Backspace goes back."),
             "port": NumberField("port", "Port", s.get("port", protocol.DEFAULT_PORT), 1, 65535,
@@ -312,12 +347,11 @@ class Menu:
                                 help="Spectators watch without taking one of the 4 slots."),
             "server": ChoiceField("server", "Run", (
                 ("play", "Play on this machine"),
-                ("headless", "Dedicated server, no game"),
-                ("demo", "Bot demo, loops forever")), s.get("server"),
+                ("headless", "Dedicated server, no game")), s.get("server"),
                 help="A dedicated server makes the first player who joins the lobby host."),
             "demo": ChoiceField("demo", "Demo bots", [(d, d.capitalize()) for d in DIFFICULTIES],
                                 s.get("demo", "hard"),
-                                help="Four bots of this level play match after match. Join as a spectator to watch."),
+                                help="How well the bots in the demo play."),
             "rounds": NumberField("rounds", "Round wins for match", s.get("rounds", 5), 1, 25,
                                   help="The first rider to win this many rounds takes the match."),
             "trails": ChoiceField("trails", "Trails", (("vanish", "Vanish on crash"), ("keep", "Stay on the field")),
@@ -330,7 +364,7 @@ class Menu:
             "glyphs": ChoiceField("glyphs", "Characters", (
                 ("auto", f"Auto ({glyphs.detect()})"), ("unicode", "Unicode"),
                 ("console", "Console"), ("ascii", "ASCII")), s.get("glyphs"),
-                help="Pick Console or ASCII if the arena shows boxes or question marks."),
+                help="Auto picks Unicode, then Console, then ASCII. Change it if you see boxes."),
         }
         self.focus = self.f["ip"] if self.mode == "join" else self.tabs
         self.focus.on_focus()
@@ -343,64 +377,59 @@ class Menu:
     # what is on screen
 
     def fields(self):
-        f, m = self.f, self.mode
-        if m == "join":
-            return [f["ip"], f["name"], f["role"], f["port"], f["glyphs"]]
-        if m == "host":
-            play = f["server"].value == "play"
-            out = [f["server"]]
-            if f["server"].value == "demo":
-                out.append(f["demo"])
-            if play:
-                out += [f["name"], f["role"]]
-            out += [f["rounds"], f["trails"], f["pickup"], f["arena"], f["port"]]
-            if play:
-                out.append(f["glyphs"])
-            return out
-        if m == "check":
-            return [f["port"]]
-        return []
+        """The main screen's fields: only the few everyone needs."""
+        f = self.f
+        if self.mode == "join":
+            return [f["ip"], f["name"], f["role"], f["port"]]
+        out = [f["server"]]
+        if f["server"].value == "play":
+            out += [f["name"], f["role"]]
+        return out + [f["rounds"], f["port"]]
+
+    def option_sections(self):
+        """The Options screen (type oo): everything else, in titled groups."""
+        f = self.f
+        return [("Display", [f["glyphs"]]),
+                ("When hosting", [f["trails"], f["pickup"], f["arena"]]),
+                ("Tools", self.tools + [f["demo"], self.demo_button])]
 
     def items(self):
+        if self.options_open:
+            return [i for _, group in self.option_sections() for i in group] + [self.done]
         return [self.tabs] + self.fields() + [self.button]
 
     def intro(self):
-        ip = self.my_ip or "this machine's IP"
-        return {
-            "join": "Connect to a game someone is hosting on this network.",
-            "host": f"Host a game here. Others join with your IP address: {ip}",
-            "check": "Shows the terminal size, colors and characters, and whether the port is free.",
-            "bench": "Times the bots on this machine for about 10 seconds.",
-        }[self.mode]
+        if self.mode == "join":
+            return "Connect to a game someone is hosting on this network."
+        return f"Host a game here. Others join with your IP address: {self.my_ip or '?'}"
 
     def button_label(self):
         if self.mode == "host":
-            return {"play": "Start hosting", "headless": "Start server",
-                    "demo": "Start demo server"}[self.f["server"].value]
-        return {"join": "Join game", "check": "Run check", "bench": "Run speed test"}[self.mode]
+            return {"play": "Start hosting", "headless": "Start server"}[self.f["server"].value]
+        return "Join game"
 
     # turning the form into a command line
 
-    def argv(self):
-        f, m = self.f, self.mode
+    def argv(self, action=None):
+        f = self.f
         port = [] if f["port"].value == protocol.DEFAULT_PORT else ["--port", str(f["port"].value)]
         g = [] if f["glyphs"].value == "auto" else ["--glyphs", f["glyphs"].value]
         spec = ["--spectate"] if f["role"].value == "spectator" else []
-        if m == "join":
-            return ["join", f["ip"].value or "HOST", "--name", f["name"].value] + spec + port + g
-        if m == "check":
+        if action == "check":
             return ["check"] + port
-        if m == "bench":
+        if action == "bench":
             return ["bench"]
-        server = f["server"].value
+        if action is None and self.mode == "join":
+            return ["join", f["ip"].value or "HOST", "--name", f["name"].value] + spec + port + g
         out = ["host"]
-        if server == "play":
-            out += ["--name", f["name"].value] + spec
-        elif server == "headless":
-            out.append("--headless")
-        else:
+        server = f["server"].value
+        if action == "demo":
             out += ["--demo", f["demo"].value]
-        if f["rounds"].value != 5:
+        elif server == "play":
+            out += ["--name", f["name"].value] + spec
+        else:
+            out.append("--headless")
+        if f["rounds"].value not in (5, None):
             out += ["--rounds", str(f["rounds"].value)]
         if f["trails"].value == "keep":
             out.append("--keep-trails")
@@ -410,18 +439,17 @@ class Menu:
             w, h = f["arena"].value.split("x")
             out += ["--width", w, "--height", h]
         out += port
-        if server == "play":
+        if action is None and server == "play":
             out += g
         return out
 
-    def command_line(self):
-        return "./lightcycles " + shlex.join(self.argv())
-
-    def validate(self):
+    def first_error(self, fields):
         """Error message for the first bad field (and focus it), or None."""
-        for field in self.fields():
+        for field in fields:
             err = field.error()
             if err:
+                if field not in self.items():         # it's on the other screen
+                    self.options_open = not self.options_open
                 self.set_focus(field)
                 return err
         return None
@@ -431,6 +459,19 @@ class Menu:
         for k, field in self.f.items():
             out[k] = field.value if k != "ip" else ".".join(field.octets)
         return out
+
+    # the Options screen
+
+    def open_options(self):
+        self.back_to = self.focus
+        self.options_open = True
+        self.message = None
+        self.set_focus(self.items()[0])
+
+    def close_options(self):
+        self.options_open = False
+        self.message = None
+        self.set_focus(self.back_to if self.back_to in self.items() else self.tabs)
 
     # keys
 
@@ -445,15 +486,44 @@ class Menu:
             i %= len(items)
         self.set_focus(items[max(0, min(len(items) - 1, i))])
 
+    def start(self, action, fields):
+        err = self.first_error(fields)
+        if err:
+            self.message = (err, True)
+            return None
+        self.launch = self.argv(action)
+        return "start"
+
     def on_key(self, key):
-        """Handle one key. Returns "start", "quit" or None."""
-        if key in ENTER:
-            err = self.validate()
-            if err:
-                self.message = (err, True)
+        """Handle one key. Returns "start" (see self.launch), "quit" or None."""
+        if key in ("o", "O"):
+            # "oo" opens or closes Options. The first "o" may already have
+            # done something (jumped to Odysseus in the name list): undo it.
+            now = self.clock()
+            if self.last_o and now - self.last_o[0] <= OO_WINDOW:
+                _, item, index = self.last_o
+                if index is not None:
+                    item.index = index
+                self.last_o = None
+                self.close_options() if self.options_open else self.open_options()
                 return None
-            return "start"
+            self.last_o = (now, self.focus, getattr(self.focus, "index", None))
+        else:
+            self.last_o = None
+        if key in ENTER:
+            if not self.options_open:
+                return self.start(None, self.fields())
+            action = getattr(self.focus, "action", None)
+            if action in ("check", "bench"):
+                return self.start(action, [self.f["port"]])
+            if action == "demo":
+                return self.start(action, [self.f["port"], self.f["rounds"]])
+            self.close_options()
+            return None
         if key == 27:
+            if self.options_open:
+                self.close_options()
+                return None
             return "quit"
         if key == curses.KEY_UP:
             self.move_focus(-1)
@@ -483,6 +553,11 @@ def attrs():
     }
 
 
+def options_height(menu):
+    rows = sum(1 + len(group) + 1 for _, group in menu.option_sections())
+    return rows + 1 + 4               # Done, borders and a blank row top and bottom
+
+
 def draw(win, menu):
     win.erase()
     rows, cols = win.getmaxyx()
@@ -490,12 +565,12 @@ def draw(win, menu):
     A = attrs()
     fields = menu.fields()
     box_h = len(fields) + 6
-    body = 2 + box_h + 4                    # tabs + gap + box + help/command/status/footer
-    if cols < MIN_COLS or rows < body:
+    body = 2 + box_h + 3                    # tabs + gap + box + help/status/footer
+    need = max(body, options_height(menu) + 3)
+    if cols < MIN_COLS or rows < need:
         center(win, rows // 2 - 1, "Make this window bigger for the menu", curses.A_BOLD)
-        center(win, rows // 2, f"(it needs {max(cols, MIN_COLS)} x {max(rows, body)}, "
+        center(win, rows // 2, f"(it needs {max(cols, MIN_COLS)} x {max(rows, need)}, "
                                f"this is {cols} x {rows}).")
-        center(win, rows // 2 + 2, "Or use the command line: ./lightcycles --help", curses.A_DIM)
         return
     title = G["title"]
     if rows >= body + len(title) + 3:
@@ -519,45 +594,74 @@ def draw(win, menu):
     bw = min(cols - 2, BOX_MAX_W)
     bx = (cols - bw) // 2
     draw_box(win, y, bx, box_h, bw, G, curses.color_pair(WALL_PAIR))
-    inner = bw - 4
-    safe_addstr(win, y + 1, bx + 2, fit(menu.intro(), inner, G), curses.A_DIM)
+    safe_addstr(win, y + 1, bx + 2, fit(menu.intro(), bw - 4, G), curses.A_DIM)
     fy = y + 3
     for i, field in enumerate(fields):
-        focused = field is menu.focus
-        row = fy + i
-        if focused:
-            safe_addstr(win, row, bx + 2, G["pointer"], A["focus"])
-        safe_addstr(win, row, bx + 4, field.label, curses.A_BOLD if focused else 0)
-        x = bx + 4 + LABEL_W
-        for text, kind in field.cells(G, focused):
-            attr = A[kind]
-            if kind == "frame" and focused:
-                attr = A["focus"]
-            safe_addstr(win, row, x, text, attr)
-            x += len(text)
-    by = fy + len(fields) + (1 if fields else 0)
-    label = f"  {menu.button_label()}  "
+        draw_row(win, fy + i, bx + 2, LABEL_W, field, menu, G, A)
+    by = fy + len(fields) + 1
     battr = curses.A_BOLD | (curses.A_REVERSE | curses.color_pair(TITLE_PAIR)
                              if menu.focus is menu.button else 0)
-    center(win, by, f"[{label}]", battr, x0=bx, width=bw)
+    center(win, by, f"[  {menu.button_label()}  ]", battr, x0=bx, width=bw)
     y += box_h
 
+    if menu.options_open:
+        draw_options(win, menu, G, A)
     center(win, y, fit(menu.focus.help, cols - 4, G), curses.A_DIM)
-    center(win, y + 1, fit("Same as: " + menu.command_line(), cols - 4, G), curses.A_DIM)
     if menu.message:
         text, is_err = menu.message
         attr = curses.color_pair(ERROR_PAIR if is_err else 2) | curses.A_BOLD
-        center(win, y + 2, fit(text, cols - 4, G), attr)
+        center(win, y + 1, fit(text, cols - 4, G), attr)
     ud, lr = G["keys"]
-    center(win, y + 3, f"{ud} move   {lr} change   Enter start   Esc quit", curses.A_DIM)
+    keys = ("Enter select   Esc or oo back" if menu.options_open
+            else "Enter start   oo options   Esc quit")
+    if len(keys) + len(ud + lr) + 18 <= cols - 2:
+        keys = f"{ud} move   {lr} change   " + keys
+    center(win, y + 2, keys, curses.A_DIM)
+
+
+def draw_row(win, row, x, label_w, item, menu, G, A):
+    """One line of a form: a pointer, the label, then the value or a button."""
+    focused = item is menu.focus
+    if focused:
+        safe_addstr(win, row, x, G["pointer"], A["focus"])
+    if isinstance(item, Button):
+        attr = curses.A_BOLD | (curses.A_REVERSE | curses.color_pair(TITLE_PAIR) if focused else 0)
+        safe_addstr(win, row, x + 2, f"[ {item.label} ]", attr)
+        return
+    safe_addstr(win, row, x + 2, item.label, curses.A_BOLD if focused else 0)
+    x += 2 + label_w
+    for text, kind in item.cells(G, focused):
+        attr = A["focus"] if kind == "frame" and focused else A[kind]
+        safe_addstr(win, row, x, text, attr)
+        x += len(text)
+
+
+def draw_options(win, menu, G, A):
+    """The Options pop-up, drawn over the middle of the main screen."""
+    rows, cols = win.getmaxyx()
+    h = options_height(menu)
+    w = min(cols - 2, OPTIONS_W)
+    x0 = (cols - w) // 2
+    y0 = max(0, (rows - 3 - h) // 2)
+    for r in range(h):
+        safe_addstr(win, y0 + r, x0, " " * w)
+    draw_box(win, y0, x0, h, w, G, curses.color_pair(TITLE_PAIR), title=" Options ")
+    y = y0 + 2
+    for heading, group in menu.option_sections():
+        safe_addstr(win, y, x0 + 3, heading, curses.color_pair(TITLE_PAIR))
+        y += 1
+        for item in group:
+            draw_row(win, y, x0 + 3, OPTIONS_LABEL_W, item, menu, G, A)
+            y += 1
+        y += 1
+    battr = curses.A_BOLD | (curses.A_REVERSE | curses.color_pair(TITLE_PAIR)
+                             if menu.focus is menu.done else 0)
+    center(win, y, "[  Done  ]", battr, x0=x0, width=w)
 
 
 def draw_tabs(win, y, cols, menu, A):
-    for labels in (MODE_LABELS, SHORT_LABELS):
-        parts = [f" {labels[m]} " if m != menu.mode else f"[{labels[m]}]" for m in MODES]
-        total = sum(len(p) for p in parts) + 2 * (len(parts) - 1)
-        if total <= cols:
-            break
+    parts = [f" {MODE_LABELS[m]} " if m != menu.mode else f"[{MODE_LABELS[m]}]" for m in MODES]
+    total = sum(len(p) for p in parts) + 4 * (len(parts) - 1)
     x = max(0, (cols - total) // 2)
     for m, text in zip(MODES, parts):
         if m == menu.mode:
@@ -567,7 +671,7 @@ def draw_tabs(win, y, cols, menu, A):
         else:
             attr = curses.A_DIM
         safe_addstr(win, y, x, text, attr)
-        x += len(text) + 2
+        x += len(text) + 4
 
 
 def draw_trails(win, y, cols, width, G):
@@ -614,7 +718,7 @@ def run(stdscr, menu):
         if action == "quit":
             return None
         if action == "start":
-            return menu.argv()
+            return menu.launch
 
 
 def choose(menu):

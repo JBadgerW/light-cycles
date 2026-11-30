@@ -12,13 +12,13 @@ import socket
 import time
 
 from . import protocol
-from .bots import Bot, DIFFICULTIES, pick_name
+from .bots import Bot, DIFFICULTIES
+from .names import canonical, pick_name
 from .game import NUM_SLOTS, Round, TICK_HZ
 
 COUNTDOWN_SECS = 3
 ROUND_END_PAUSE = 3.0
 MATCH_END_PAUSE = 6.0
-MAX_NAME = 16
 NET_REPORT_SECS = 1.0
 FAST_FORWARD = 4          # "ggg": tick rate multiplier once only bots are left
 
@@ -335,8 +335,12 @@ class GameServer:
                 return
             conn.rx_bytes += len(line)
             conn.rx_msgs += 1
-            conn.name = (str(hello.get("name") or "player").strip()
-                         or "player")[:MAX_NAME]
+            # Names come from the Iliad list. One that isn't on it, or that
+            # another player already has, is swapped for a free one.
+            name = canonical(hello.get("name"))
+            if name is None or name.casefold() in {c.name.casefold() for c in self.conns}:
+                name = pick_name(self.names_in_use())
+            conn.name = name
             conn.wants_play = not hello.get("spectate")
             conn.hostname = str(hello.get("hostname") or "")[:32]
             conn.system = str(hello.get("system") or "")[:40]
@@ -347,7 +351,7 @@ class GameServer:
                 self.host = conn
             self.assign_slot(conn)
             self.pick_host()
-            conn.send({"t": "welcome", "you": conn.cid, "slot": conn.slot,
+            conn.send({"t": "welcome", "you": conn.cid, "slot": conn.slot, "name": conn.name,
                        "w": self.w, "h": self.h,
                        "seen_as": [conn.ip, conn.port]})
             self.send_lobby()

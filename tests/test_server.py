@@ -3,6 +3,7 @@ import json
 import unittest
 
 from src import server as srv
+from src.names import ILIAD_NAMES
 from src.server import GameServer
 
 
@@ -47,8 +48,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         return r, w, welcome
 
     async def test_lobby_slots_and_spectators(self):
-        r1, w1, wel1 = await self.connect("host", token="tok")
-        r2, w2, wel2 = await self.connect("alice")
+        r1, w1, wel1 = await self.connect("Hektor", token="tok")
+        r2, w2, wel2 = await self.connect("Helen")
         r3, w3, wel3 = await self.connect("eve", spectate=True)
         self.assertEqual((wel1["slot"], wel2["slot"], wel3["slot"]), (1, 2, None))
         lob = await read_until(r1, lambda m: m["t"] == "lobby" and m["spectators"] == 1)
@@ -67,8 +68,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             w.close()
 
     async def test_full_match_with_bots_and_disconnect(self):
-        r1, w1, _ = await self.connect("host", token="tok")
-        r2, w2, _ = await self.connect("alice")
+        r1, w1, _ = await self.connect("Hektor", token="tok")
+        r2, w2, _ = await self.connect("Helen")
         await send(w1, {"t": "fill_bots", "difficulty": "easy"})
         await send(w1, {"t": "start"})
         await read_until(r1, lambda m: m["t"] == "round_start")
@@ -97,9 +98,21 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(lob["slots"][1]["kind"], "bot")
         w1.close()
 
+    async def test_names_must_come_from_the_list_and_be_unique(self):
+        r1, w1, wel1 = await self.connect("hektor", token="tok")
+        self.assertEqual(wel1["name"], "Hektor")              # the list's spelling
+        r2, w2, wel2 = await self.connect("Hektor")
+        r3, w3, wel3 = await self.connect("Menalaos")         # not on the list
+        names = {wel1["name"], wel2["name"], wel3["name"]}
+        self.assertEqual(len(names), 3)
+        for n in (wel2["name"], wel3["name"]):
+            self.assertIn(n, ILIAD_NAMES)
+        for w in (w1, w2, w3):
+            w.close()
+
     async def test_ping_term_and_net_report(self):
         self.server.forced_w = self.server.forced_h = None   # use auto-fit
-        r1, w1, wel = await self.connect("host", token="tok", hostname="dell-07",
+        r1, w1, wel = await self.connect("Hektor", token="tok", hostname="dell-07",
                                          term=[170, 48])
         self.assertEqual(wel["seen_as"][0], "127.0.0.1")
         await send(w1, {"t": "ping", "id": 5})
@@ -123,8 +136,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         w1.close()
 
     async def test_ggg_fast_forwards_only_when_bots_are_left(self):
-        r1, w1, _ = await self.connect("host", token="tok")
-        r2, w2, _ = await self.connect("alice")
+        r1, w1, _ = await self.connect("Hektor", token="tok")
+        r2, w2, _ = await self.connect("Helen")
         await send(w1, {"t": "fill_bots", "difficulty": "hard"})
         await send(w1, {"t": "start"})
         await read_until(r1, lambda m: m["t"] == "tick")
@@ -151,7 +164,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         w1.close()
 
     async def test_late_joiner_gets_snapshot(self):
-        r1, w1, _ = await self.connect("host", token="tok")
+        r1, w1, _ = await self.connect("Hektor", token="tok")
         await send(w1, {"t": "fill_bots", "difficulty": "medium"})
         await send(w1, {"t": "start"})
         await read_until(r1, lambda m: m["t"] == "tick" and m["tick"] > 5)

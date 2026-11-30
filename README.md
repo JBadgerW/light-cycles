@@ -37,19 +37,29 @@ From inside the game's folder, type:
 
 (The `./` means "the program in this folder".)
 
-A menu opens. Pick **Host a game** on one machine, and **Join a game** on the others, then type the host's IP address into the four boxes. The host's menu and lobby both show that address. The first three parts are usually already filled in with your own network's, so you often only need to type the last one. `↑`/`↓` moves between fields, `←`/`→` changes a setting, `Enter` starts, and `Esc` quits. The menu remembers your choices for next time, and you come back to it when a game ends. Under the form, "Same as:" shows the command line that would do the same thing.
+A menu opens. Pick **Host a game** on one machine, and **Join a game** on the others, then type the host's IP address into the four boxes. The host's menu and lobby both show that address. The first three parts are usually already filled in with your own network's, so you often only need to type the last one. `↑`/`↓` moves between fields, `←`/`→` changes a setting, `Enter` starts, and `Esc` quits. The menu remembers your choices for next time, and you come back to it when a game ends.
+
+The main screens only ask for what everyone needs. Type `oo` for the **Options** pop-up, which has everything else:
+
+* **Characters**: the character set for drawing. *Auto* picks Unicode, then Console, then ASCII, from the terminal type and text encoding. Change it if the arena shows boxes or question marks.
+* **When hosting**: trails (vanish on crash, the default, or stay), the boost pickup (on by default), and the arena size (auto-fit by default).
+* **Tools**: *Check terminal*, *Bot speed test*, and *Start bot demo server* (see [Old Chromebooks](#old-chromebooks--the-linux-text-console) and [Options](#options) below).
+
+`Esc` or `oo` again closes the pop-up.
 
 You can also skip the menu. On the host machine:
 
 ```
-./lightcycles host --name Jon
+./lightcycles host --name Hektor
 ```
 
-The lobby shows the exact command other players should run, for example:
+The host's lobby shows the IP address others join with. To join from the command line:
 
 ```
-./lightcycles join 192.168.1.20 --name Alice
+./lightcycles join 192.168.1.20 --name Helen
 ```
+
+Every rider, player or bot, is named after a character from the *Iliad* (Achilleus, Hektor, Helen, Athene, …, spelled as in Lattimore's translation). In the menu you pick yours from the list; on the command line, `--name` takes any name from it, in any capitalization, and without `--name` you get a random one. A fixed list keeps names readable and classroom-friendly. If someone already has your name, the server gives you a free one and your lobby says so.
 
 Up to 4 people can ride. Extra connections, or anyone using `--spectate`, watch as spectators.
 
@@ -106,14 +116,14 @@ Things worth pointing out in class:
 
 On a terminal-only Debian install, players use the raw Linux console (`TERM=linux`). That console's font can't show every symbol, so the game switches to a console-safe character set automatically.
 
-1. **Run `./lightcycles check` on one of the machines first.** It shows the terminal size, colors, the arena that would fit, whether port 7777 is free, and three sample lines of characters. If the auto-detected line looks wrong (boxes, blanks or `?`), pass `--glyphs console` or `--glyphs ascii` to `host`/`join`.
+1. **Run `./lightcycles check` (or *Check terminal* in the menu's Options) on one of the machines first.** It shows the terminal size, colors, the arena that would fit, whether port 7777 is free, and three sample lines of characters. If the auto-detected line looks wrong (boxes, blanks or `?`), pick Console or ASCII under Characters in the menu's Options (`oo`), or pass `--glyphs console` or `--glyphs ascii` to `host`/`join`.
 2. **Screen size.** At 1366×768 with the standard 8×16 console font, the screen is about 170×48 characters. That fits the largest arena (110×40) plus the side panel. A bigger console font gives a smaller screen. The arena auto-fits to the smallest player's screen at the start of every round, and the lobby shows each player's screen size.
-3. **Speed.** Run `./lightcycles bench` on the host machine. It measures how long the bots take to think and says whether 4 hard bots will keep up. Hard bots also cut back their own search automatically when they run slow.
+3. **Speed.** Run `./lightcycles bench` (or *Bot speed test* in Options) on the host machine. It measures how long the bots take to think and says whether 4 hard bots will keep up. Hard bots also cut back their own search automatically when they run slow.
 4. **Network.** Before class, check that two machines can reach each other (e.g. `ping <other-ip>`). Some school Wi-Fi networks block devices from talking to each other ("client isolation"). If so, no LAN game can work on that network.
 
 ## Options
 
-Everything in the menu can also be given on the command line (`./lightcycles --help`):
+Everything in the menu, Options included, can also be given on the command line (`./lightcycles --help`):
 
 ```
 ./lightcycles             # the menu
@@ -144,6 +154,7 @@ src/
   server.py        runs the match for everyone: lobby, rounds, ticks, bots
   game.py          the rules: movement, crashes, boost, pickups (no networking)
   bots.py          how the bots steer
+  names.py         the list of rider names from the Iliad
   protocol.py      the JSON messages sent over the network
   glyphs.py        the character sets for different terminals
   tools.py         the check and bench commands

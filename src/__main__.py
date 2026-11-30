@@ -3,7 +3,6 @@ launcher menu; `./lightcycles host|join ...` runs a command directly."""
 
 import argparse
 import asyncio
-import getpass
 import os
 import secrets
 import select
@@ -11,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import protocol
+from . import names, protocol
 from .bots import DIFFICULTIES
 from .server import GameServer
 
@@ -21,11 +20,17 @@ START_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fi
                             "lightcycles")
 
 
-def default_name():
-    try:
-        return getpass.getuser()[:16]
-    except Exception:
-        return "player"
+NAME_HELP = ("your rider's name, from the Iliad (default: a random one): "
+             + ", ".join(names.ILIAD_NAMES))
+
+
+def iliad_name(text):
+    """argparse type for --name: a name from the Iliad list, any capitalization."""
+    name = names.canonical(text)
+    if name is None:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} isn't on the list. Pick one of: {', '.join(names.ILIAD_NAMES)}")
+    return name
 
 
 def main(argv=None):
@@ -43,14 +48,12 @@ def launcher():
     """Show the menu, run what it picks, and come back to it afterwards."""
     from . import menu as ui
     from .server import lan_ip
-    menu = ui.Menu(ui.load_settings(), my_ip=lan_ip(), default_name=default_name())
+    menu = ui.Menu(ui.load_settings(), my_ip=lan_ip())
     while True:
         argv = ui.choose(menu)
         if argv is None:
             return 0
         ui.save_settings(menu)
-        if argv[0] in ("check", "bench") or "--headless" in argv or "--demo" in argv:
-            print(f"$ ./lightcycles {' '.join(argv)}\n", flush=True)
         try:
             code, message = run(argv)
         except KeyboardInterrupt:
@@ -71,7 +74,7 @@ def run(argv):
     sub = p.add_subparsers(dest="cmd", required=True)
 
     h = sub.add_parser("host", help="host a game on this machine (and play in it)")
-    h.add_argument("--name", default=default_name())
+    h.add_argument("--name", type=iliad_name, default=None, help=NAME_HELP)
     h.add_argument("--port", type=int, default=protocol.DEFAULT_PORT)
     h.add_argument("--width", type=int, default=None,
                    help="force the arena width (default: auto-fit to players' screens)")
@@ -92,7 +95,7 @@ def run(argv):
 
     j = sub.add_parser("join", help="join a game hosted on the LAN")
     j.add_argument("host", help="host IP address or hostname")
-    j.add_argument("--name", default=default_name())
+    j.add_argument("--name", type=iliad_name, default=None, help=NAME_HELP)
     j.add_argument("--port", type=int, default=protocol.DEFAULT_PORT)
     j.add_argument("--spectate", action="store_true", help="watch instead of playing")
     j.add_argument("--glyphs", choices=("auto", "unicode", "console", "ascii"), default="auto",
@@ -106,6 +109,8 @@ def run(argv):
     b.add_argument("--height", type=int, default=40)
 
     args = p.parse_args(argv)
+    if getattr(args, "name", "") is None:
+        args.name = names.pick_name([])
 
     if args.cmd == "check":
         from .tools import check

@@ -14,7 +14,7 @@ import socket
 import threading
 import time
 
-from . import glyphs, protocol
+from . import glyphs, names, protocol
 from .game import BOOST_MAX, DIRS, OPPOSITE
 
 COLOR_NAMES = {1: "cyan", 2: "yellow", 3: "magenta", 4: "green"}
@@ -214,6 +214,7 @@ class Client:
         self.countdown = None
         self.pickup = None           # (x, y) of the boost pickup, if any
         self.flash = None            # (text, until) small header notice
+        self.notice = None           # lobby notice, e.g. why your name changed
         self.speed = 1               # server tick multiplier ("ggg" fast-forward)
         self.g_presses = []          # times of recent "g" presses (host only)
         self.banner = None           # (text, until_time, color_id)
@@ -256,6 +257,12 @@ class Client:
             self.slot = msg.get("slot")
             self.w, self.h = msg["w"], msg["h"]
             self.seen_as = msg.get("seen_as")
+            given = msg.get("name") or self.name
+            if given != self.name:
+                why = ("is already taken" if names.canonical(self.name)
+                       else "isn't a name from the Iliad")
+                self.notice = f"{self.name} {why}, so you are {given}."
+            self.name = given
             self.mode = "lobby"
             self.full = True
         elif t == "role":
@@ -272,6 +279,7 @@ class Client:
         elif t in ("round_start", "snapshot"):
             self.load_round(msg)
             self.mode = "game"
+            self.notice = None
             self.speed = 1
             self.banner = None
             self.countdown = None
@@ -687,9 +695,11 @@ def draw_lobby(win, cl):
     if lob["state"] == "playing":
         center(win, row, "A match is in progress - you'll join the next one.",
                curses.A_DIM, 0, lw)
+    elif cl.notice:
+        center(win, row, cl.notice, curses.color_pair(2) | curses.A_BOLD, 0, lw)
     row += 2
-    center(win, row, f"Join this game:  ./lightcycles join {lob['ip']}"
-           + ("" if lob["port"] == protocol.DEFAULT_PORT else f" --port {lob['port']}"),
+    center(win, row, f"Others join with this IP address:  {lob['ip']}"
+           + ("" if lob["port"] == protocol.DEFAULT_PORT else f"   (port {lob['port']})"),
            curses.A_BOLD, 0, lw)
     row += 2
     center(win, row, f"{G['rule'] * 3} RIDERS {G['rule'] * 3}", curses.A_BOLD, 0, lw)
