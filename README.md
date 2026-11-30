@@ -29,7 +29,17 @@ Run every command from inside that folder. `check` confirms the terminal and net
 
 ## Quick start
 
-On the host machine:
+From inside the game's folder, type:
+
+```
+./light-cycle
+```
+
+(The `./` means "the program in this folder". `python3 -m lightcycles` does the same thing.)
+
+A menu opens. Pick **Host a game** on one machine, and **Join a game** on the others, then type the host's IP address into the four boxes. The host's menu and lobby both show that address. The first three parts are usually already filled in with your own network's, so you often only need to type the last one. `↑`/`↓` moves between fields, `←`/`→` changes a setting, `Enter` starts, and `Esc` quits. The menu remembers your choices for next time, and you come back to it when a game ends. Under the form, "Same as:" shows the command line that would do the same thing.
+
+You can also skip the menu. On the host machine:
 
 ```
 python3 -m lightcycles host --name Jon
@@ -103,7 +113,10 @@ On a terminal-only Debian install, players use the raw Linux console (`TERM=linu
 
 ## Options
 
+Everything in the menu can also be given on the command line (`./light-cycle --help`):
+
 ```
+./light-cycle                    # the menu
 python3 -m lightcycles host [--name N] [--port 7777] [--width W] [--height H]
                             [--rounds 5] [--spectate] [--headless] [--demo easy|medium|hard]
                             [--keep-trails] [--no-pickup] [--glyphs auto|unicode|console|ascii]

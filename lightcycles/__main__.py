@@ -1,4 +1,5 @@
-"""Command line entry point: python3 -m lightcycles host|join ..."""
+"""Entry point: `./light-cycle` (or `python3 -m lightcycles`) with no arguments
+opens the launcher menu; `./light-cycle host|join ...` runs a command directly."""
 
 import argparse
 import asyncio
@@ -26,8 +27,45 @@ def default_name():
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="lightcycles",
-                                description="4-player LAN light-cycle game for the terminal")
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        return launcher()
+    code, message = run(argv)
+    if message:
+        print(message, file=sys.stderr if code else sys.stdout)
+    return code
+
+
+def launcher():
+    """Show the menu, run what it picks, and come back to it afterwards."""
+    from . import menu as ui
+    from .server import lan_ip
+    menu = ui.Menu(ui.load_settings(), my_ip=lan_ip(), default_name=default_name())
+    while True:
+        argv = ui.choose(menu)
+        if argv is None:
+            return 0
+        ui.save_settings(menu)
+        if argv[0] in ("check", "bench") or "--headless" in argv or "--demo" in argv:
+            print(f"$ lightcycles {' '.join(argv)}\n", flush=True)
+        try:
+            code, message = run(argv)
+        except KeyboardInterrupt:
+            code, message = 0, None
+        if argv[0] in ("check", "bench"):
+            try:
+                input("\nPress Enter to go back to the menu...")
+            except (EOFError, KeyboardInterrupt):
+                return 0
+        menu.message = (message, bool(code)) if message else None
+
+
+def run(argv):
+    """Run one command line. Returns (exit code, message to show or None)."""
+    p = argparse.ArgumentParser(prog="light-cycle",
+                                description="4-player LAN light-cycle game for the terminal. "
+                                            "Run with no arguments for the menu.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     h = sub.add_parser("host", help="host a game on this machine (and play in it)")
@@ -70,19 +108,17 @@ def main(argv=None):
     if args.cmd == "check":
         from .tools import check
         check(args.port)
-        return 0
+        return 0, None
     if args.cmd == "bench":
         from .tools import bench
         bench(args.width, args.height)
-        return 0
+        return 0, None
 
     if args.cmd == "join":
         from .client import play
         reason = play(args.host, args.port, args.name, spectate=args.spectate,
                       glyph_set=args.glyphs)
-        if reason:
-            print(reason)
-        return 0
+        return 0, reason
 
     if args.width is not None and not 20 <= args.width <= 300:
         p.error("--width must be between 20 and 300")
@@ -109,9 +145,8 @@ def main(argv=None):
         except KeyboardInterrupt:
             pass
         except OSError as e:
-            print(f"Could not start server: {e}", file=sys.stderr)
-            return 1
-        return 0
+            return 1, f"Could not start server: {e}"
+        return 0, None
 
     # Host: run the server as a separate process, then play in this one.
     # Keeping them apart means the host's screen drawing can never delay the
@@ -119,8 +154,7 @@ def main(argv=None):
     token = secrets.token_hex(16)
     server, err = start_server_process(args, token)
     if server is None:
-        print(f"Could not start server on port {args.port}: {err}", file=sys.stderr)
-        return 1
+        return 1, f"Could not start server on port {args.port}: {err}"
     from .client import play
     try:
         reason = play("127.0.0.1", args.port, args.name, spectate=args.spectate,
@@ -131,9 +165,7 @@ def main(argv=None):
             server.wait(3)
         except subprocess.TimeoutExpired:
             server.kill()
-    if reason:
-        print(reason)
-    return 0
+    return 0, reason
 
 
 def start_server_process(args, token):
