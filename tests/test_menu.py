@@ -229,6 +229,20 @@ class DrawTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_layout_is_the_same_on_every_main_screen(self):
+        rows = set()
+        for saved in ({"mode": "join"}, {"mode": "host", "server": "play"},
+                      {"mode": "host", "server": "headless"}):
+            m = ui.Menu({**saved, "glyphs": "unicode"}, my_ip="192.168.1.37")
+            self.assertLessEqual(len(m.fields()), ui.MAIN_ROWS)
+            win = FakeWin(24, 80)
+            ui.draw(win, m)
+            lines = win.text().splitlines()
+            # where the box's bottom edge and the Start button are
+            rows.add((next(i for i, l in enumerate(lines) if l.strip().startswith("╚")),
+                      next(i for i, l in enumerate(lines) if m.button_label() in l)))
+        self.assertEqual(len(rows), 1)
+
     def test_every_screen_fits(self):
         for size in ((24, 80), (48, 170), (24, 60), (20, 60), (10, 40)):
             for mode in ui.MODES:

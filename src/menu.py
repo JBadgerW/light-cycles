@@ -24,6 +24,8 @@ ARENAS = (("auto", "Auto-fit to screens"), ("40x16", "Small (40 x 16)"),
 LABEL_W = 22
 BOX_MAX_W = 74
 MIN_COLS = 60
+MAIN_ROWS = 5           # the most fields a main screen has (hosting, play here).
+                        # The box is always this tall, so nothing jumps around.
 OPTIONS_W = 60
 OPTIONS_LABEL_W = 16
 OO_WINDOW = 1.0         # seconds between the two o's of "oo"
@@ -564,7 +566,7 @@ def draw(win, menu):
     G = menu.G
     A = attrs()
     fields = menu.fields()
-    box_h = len(fields) + 6
+    box_h = MAIN_ROWS + 6
     body = 2 + box_h + 3                    # tabs + gap + box + help/status/footer
     need = max(body, options_height(menu) + 3)
     if cols < MIN_COLS or rows < need:
@@ -598,7 +600,7 @@ def draw(win, menu):
     fy = y + 3
     for i, field in enumerate(fields):
         draw_row(win, fy + i, bx + 2, LABEL_W, field, menu, G, A)
-    by = fy + len(fields) + 1
+    by = fy + MAIN_ROWS + 1
     battr = curses.A_BOLD | (curses.A_REVERSE | curses.color_pair(TITLE_PAIR)
                              if menu.focus is menu.button else 0)
     center(win, by, f"[  {menu.button_label()}  ]", battr, x0=bx, width=bw)
